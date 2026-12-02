@@ -9,6 +9,7 @@ import { loadConfiguration } from '../lib/configuration'
 import { PAYMENT_METHODS } from '../lib/constants'
 import { friendlyError, selectUserRows } from '../lib/db'
 import { formatDate, inputDate, money } from '../utils/formatters'
+import { getInstallmentVisualState } from '../utils/loanCalculator'
 import { installmentBalance, summarizeLoanInstallments } from '../utils/paymentCalculator'
 import { requiredMessage, validatePositiveMoney } from '../utils/validators'
 import { openWhatsapp, paymentReceiptMessage } from '../utils/whatsapp'
@@ -45,6 +46,7 @@ export default function Pagos() {
   const [pagos, setPagos] = useState([])
   const [acreedora, setAcreedora] = useState(null)
   const [receipt, setReceipt] = useState(null)
+  const [activeHistoryTab, setActiveHistoryTab] = useState('pendientes')
   const [paymentModalOpen, setPaymentModalOpen] = useState(false)
   const [correctingPayment, setCorrectingPayment] = useState(null)
   const [voidingPayment, setVoidingPayment] = useState(null)
@@ -186,6 +188,16 @@ export default function Pagos() {
     })
   }, [clientes, cuotas, pagos, prestamos])
 
+  const appliedPaymentRows = useMemo(
+    () => paymentRows.filter((payment) => payment.estado === 'APLICADO'),
+    [paymentRows],
+  )
+
+  const reversedPaymentRows = useMemo(
+    () => paymentRows.filter((payment) => payment.estado === 'ANULADO' || payment.estado === 'CORREGIDO'),
+    [paymentRows],
+  )
+
   const correctionLimit = useMemo(() => {
     if (!correctingPayment?.cuota_id) return 0
     const installment = cuotas.find((row) => row.id === correctingPayment.cuota_id)
@@ -295,6 +307,7 @@ export default function Pagos() {
     })
     reset(defaultValues)
     setPaymentModalOpen(false)
+    setActiveHistoryTab('pagadas')
     setSuccess(
       result.cuota_estado === 'PAGADA'
         ? result.prestamo_estado === 'PAGADO'
@@ -310,6 +323,21 @@ export default function Pagos() {
     setSuccess('')
     setReceipt(null)
     reset({ ...defaultValues, fecha: inputDate() })
+    setPaymentModalOpen(true)
+  }
+
+  function openPaymentForInstallment(installment) {
+    setPaymentError('')
+    setSuccess('')
+    setReceipt(null)
+    reset({
+      ...defaultValues,
+      cliente_id: installment.cliente_id,
+      cuota_id: installment.id,
+      fecha: inputDate(),
+      monto: installment.balance,
+      prestamo_id: installment.prestamo_id,
+    })
     setPaymentModalOpen(true)
   }
 
@@ -406,6 +434,7 @@ export default function Pagos() {
     setVoiding(false)
     setVoidingPayment(null)
     setVoidReason('')
+    setActiveHistoryTab('anuladas')
     setSuccess('Pago anulado. El historial se conservó y los saldos fueron recalculados.')
     await load()
   }
@@ -451,6 +480,39 @@ export default function Pagos() {
     )
     await load()
   }
+
+  const pendingColumns = [
+    {
+      header: 'Cliente',
+      key: 'cliente',
+      render: (row) => (
+        <div>
+          <p className="font-semibold text-slate-950 dark:text-white">{row.cliente}</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Cuota #{row.numero}</p>
+        </div>
+      ),
+    },
+    { header: 'Vencimiento', key: 'fecha_vencimiento', render: (row) => formatDate(row.fecha_vencimiento) },
+    { header: 'Total', key: 'total', render: (row) => <span className="tabular-nums">{money(row.total)}</span> },
+    { header: 'Pagado', key: 'pagado', render: (row) => <span className="tabular-nums">{money(row.pagado)}</span> },
+    { header: 'Saldo', key: 'balance', render: (row) => <strong className="tabular-nums text-slate-950 dark:text-white">{money(row.balance)}</strong> },
+    { header: 'Estado', key: 'estado', render: (row) => <Badge value={getInstallmentVisualState(row)} /> },
+    {
+      header: 'Acciones',
+      key: 'acciones',
+      render: (row) => (
+        <button
+          aria-label={`Registrar pago para ${row.cliente}, cuota ${row.numero}`}
+          className="btn-primary min-h-10 px-3 py-2 text-xs"
+          onClick={() => openPaymentForInstallment(row)}
+          type="button"
+        >
+          <CreditCard className="h-4 w-4" />
+          Pagar
+        </button>
+      ),
+    },
+  ]
 
   const paymentColumns = [
     {
@@ -558,20 +620,57 @@ export default function Pagos() {
       ) : null}
 
       <div>
-          <div className="mb-3">
-            <h2 className="text-base font-semibold text-slate-950 dark:text-white">Historial de pagos</h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Los registros corregidos o anulados permanecen visibles y dejan de afectar el saldo.
-            </p>
+        <div className="mb-3">
+          <h2 className="text-base font-semibold text-slate-950 dark:text-white">Estado de pagos</h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Separa cuotas por cobrar, pagos aplicados y movimientos revertidos sin perder el historial.
+          </p>
+        </div>
+
+        <div className="surface overflow-hidden">
+          <div aria-label="Filtrar estado de pagos" className="payment-tabs">
+            <button
+              aria-pressed={activeHistoryTab === 'pendientes'}
+              className="payment-tab"
+              onClick={() => setActiveHistoryTab('pendientes')}
+              type="button"
+            >
+              Pendientes
+              <span>{pendingInstallments.length}</span>
+            </button>
+            <button
+              aria-pressed={activeHistoryTab === 'pagadas'}
+              className="payment-tab"
+              onClick={() => setActiveHistoryTab('pagadas')}
+              type="button"
+            >
+              Pagadas
+              <span>{appliedPaymentRows.length}</span>
+            </button>
+            <button
+              aria-pressed={activeHistoryTab === 'anuladas'}
+              className="payment-tab"
+              onClick={() => setActiveHistoryTab('anuladas')}
+              type="button"
+            >
+              Anuladas
+              <span>{reversedPaymentRows.length}</span>
+            </button>
           </div>
+
           {loading ? (
-            <div className="surface grid place-items-center p-10 text-sm text-slate-500">
+            <div className="grid place-items-center p-10 text-sm text-slate-500">
               <Loader2 className="mb-2 h-5 w-5 animate-spin" />
               Cargando pagos
             </div>
+          ) : activeHistoryTab === 'pendientes' ? (
+            <DataTable columns={pendingColumns} emptyText="No hay cuotas pendientes de pago." rows={pendingInstallments} />
+          ) : activeHistoryTab === 'pagadas' ? (
+            <DataTable columns={paymentColumns} emptyText="No hay pagos aplicados." rows={appliedPaymentRows} />
           ) : (
-            <DataTable columns={paymentColumns} emptyText="No hay pagos registrados." rows={paymentRows} />
+            <DataTable columns={paymentColumns} emptyText="No hay pagos anulados o corregidos." rows={reversedPaymentRows} />
           )}
+        </div>
       </div>
 
       <Modal

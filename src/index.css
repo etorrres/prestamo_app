@@ -211,6 +211,66 @@ a {
   background: var(--ledger-inset);
 }
 
+.payment-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--ledger-line);
+  background: var(--ledger-inset);
+  padding: 6px;
+}
+
+.payment-tab {
+  display: inline-flex;
+  min-width: max-content;
+  min-height: 44px;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: transparent;
+  padding: 8px 14px;
+  color: var(--ledger-muted);
+  font-size: 13px;
+  font-weight: 650;
+  outline: none;
+  transition: color 150ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
+}
+
+.payment-tab:hover {
+  color: var(--ledger-ink);
+}
+
+.payment-tab:focus-visible {
+  box-shadow: 0 0 0 3px var(--banknote-soft);
+}
+
+.payment-tab[aria-pressed="true"] {
+  border-color: var(--ledger-line);
+  background: var(--ledger-paper);
+  color: var(--banknote-strong);
+  box-shadow: 0 1px 2px rgba(21, 33, 29, 0.04);
+}
+
+.payment-tab span {
+  display: inline-grid;
+  min-width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ledger-muted) 10%, transparent);
+  padding: 0 6px;
+  color: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.payment-tab[aria-pressed="true"] span {
+  background: var(--banknote-soft);
+}
+
 .payment-target-summary {
   border-color: color-mix(in srgb, var(--banknote) 24%, transparent);
   background: var(--banknote-soft);

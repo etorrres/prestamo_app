@@ -92,6 +92,7 @@ Mantener una distribución aproximada 60/30/10: lienzo neutro, superficies de pa
 - No mostrar botones muertos para registros financieros protegidos: sustituir las acciones por una etiqueta `Protegida` con el motivo disponible. Los errores de una acción modal deben aparecer dentro del propio modal.
 - Modal responsivo: hoja inferior en móvil y panel centrado en escritorio; radio superior/marco de 20 px; cabecera fija y cierre accesible.
 - Badges: píldora, 12 px/600, anillo interno de 1 px. Estados oficiales: `ACTIVO`, `PENDIENTE`, `PARCIAL`, `PAGADA`, `PAGADO`, `CERRADO`, `VENCIDA`, `HOY`, `PROXIMA`, `CANCELADO`, `APLICADO`, `CORREGIDO`, `ANULADO`.
+- El historial de Pagos se divide en tres filtros segmentados con conteo: `Pendientes` muestra cuotas con saldo y acceso directo a pagar; `Pagadas` muestra movimientos `APLICADO`; `Anuladas` conserva `ANULADO` y `CORREGIDO` para auditoría.
 
 ## Patrones de interacción financiera
 
