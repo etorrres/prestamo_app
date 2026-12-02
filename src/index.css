@@ -198,6 +198,64 @@ a {
   background: var(--ledger-inset);
 }
 
+.payment-loan-summary,
+.payment-target-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: stretch;
+  justify-content: space-between;
+  border: 1px solid var(--ledger-line);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--ledger-inset);
+}
+
+.payment-target-summary {
+  border-color: color-mix(in srgb, var(--banknote) 24%, transparent);
+  background: var(--banknote-soft);
+}
+
+.payment-loan-summary p,
+.payment-target-summary p {
+  color: var(--ledger-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.payment-loan-summary strong,
+.payment-target-summary strong {
+  display: block;
+  margin-top: 5px;
+  color: var(--ledger-ink);
+  font-size: 22px;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.payment-target-summary strong {
+  color: var(--banknote-strong);
+}
+
+.payment-loan-summary span,
+.payment-target-summary span {
+  display: block;
+  margin-top: 4px;
+  color: var(--ledger-muted);
+  font-size: 12px;
+}
+
+@media (min-width: 640px) {
+  .payment-loan-summary,
+  .payment-target-summary {
+    flex-direction: row;
+    align-items: center;
+  }
+}
+
 .table-wrap {
   overflow: hidden;
   border: 1px solid var(--ledger-line);

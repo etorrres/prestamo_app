@@ -45,6 +45,7 @@ export default function Pagos() {
   const [pagos, setPagos] = useState([])
   const [acreedora, setAcreedora] = useState(null)
   const [receipt, setReceipt] = useState(null)
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false)
   const [correctingPayment, setCorrectingPayment] = useState(null)
   const [voidingPayment, setVoidingPayment] = useState(null)
   const [settlingLoan, setSettlingLoan] = useState(null)
@@ -52,6 +53,7 @@ export default function Pagos() {
   const [voiding, setVoiding] = useState(false)
   const [actionError, setActionError] = useState('')
   const [settlementError, setSettlementError] = useState('')
+  const [paymentError, setPaymentError] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -234,26 +236,26 @@ export default function Pagos() {
   }, [cuotaOptions, selectedCuotaId, setValue])
 
   async function onSubmit(values) {
-    setError('')
+    setPaymentError('')
     setSuccess('')
     setReceipt(null)
     const selected = cuotas.find((cuota) => cuota.id === values.cuota_id && cuota.prestamo_id === values.prestamo_id)
     if (!selected) {
-      setError('Selecciona un contrato y una cuota pendiente.')
+      setPaymentError('Selecciona un contrato y una cuota pendiente.')
       return
     }
 
     const loan = prestamos.find((row) => row.id === selected.prestamo_id)
     const client = clientes.find((row) => row.id === loan?.cliente_id)
     if (!loan || !client) {
-      setError('No se encontro el cliente asociado al contrato.')
+      setPaymentError('No se encontró el cliente asociado al contrato.')
       return
     }
 
     const paymentAmount = Number(values.monto)
     const selectedBalance = installmentBalance(selected)
     if (Math.round(paymentAmount * 100) > Math.round(selectedBalance * 100)) {
-      setError('El abono no puede superar el saldo de la cuota.')
+      setPaymentError('El abono no puede superar el saldo de la cuota.')
       return
     }
 
@@ -271,7 +273,7 @@ export default function Pagos() {
       .single()
 
     if (paymentError) {
-      setError(friendlyError(paymentError))
+      setPaymentError(friendlyError(paymentError))
       return
     }
 
@@ -292,6 +294,7 @@ export default function Pagos() {
       phone: client.telefono,
     })
     reset(defaultValues)
+    setPaymentModalOpen(false)
     setSuccess(
       result.cuota_estado === 'PAGADA'
         ? result.prestamo_estado === 'PAGADO'
@@ -300,6 +303,20 @@ export default function Pagos() {
         : `Abono parcial registrado. Saldo pendiente de la cuota: ${money(result.cuota_saldo)}.`,
     )
     await load()
+  }
+
+  function openPaymentModal() {
+    setPaymentError('')
+    setSuccess('')
+    setReceipt(null)
+    reset({ ...defaultValues, fecha: inputDate() })
+    setPaymentModalOpen(true)
+  }
+
+  function closePaymentModal() {
+    if (isSubmitting) return
+    setPaymentModalOpen(false)
+    setPaymentError('')
   }
 
   function openCorrection(row) {
@@ -398,6 +415,7 @@ export default function Pagos() {
     setError('')
     setSuccess('')
     setSettlementError('')
+    setPaymentModalOpen(false)
     setSettlingLoan(selectedLoanSummary)
     resetSettlement(settlementDefaultValues)
   }
@@ -503,6 +521,10 @@ export default function Pagos() {
             Registra, corrige o anula abonos sin perder el historial. Los saldos se recalculan automáticamente.
           </p>
         </div>
+        <button className="btn-primary" disabled={loading} onClick={openPaymentModal} type="button">
+          <CreditCard className="h-4 w-4" />
+          Registrar pago
+        </button>
       </div>
 
       {error ? (
@@ -535,27 +557,48 @@ export default function Pagos() {
         </div>
       ) : null}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,420px)_1fr]">
-        <form className="surface h-fit p-4 sm:p-5" onSubmit={handleSubmit(onSubmit)}>
-          <div className="mb-4 flex items-center gap-3">
-            <span className="grid h-10 w-10 place-items-center rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
+      <div>
+          <div className="mb-3">
+            <h2 className="text-base font-semibold text-slate-950 dark:text-white">Historial de pagos</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Los registros corregidos o anulados permanecen visibles y dejan de afectar el saldo.
+            </p>
+          </div>
+          {loading ? (
+            <div className="surface grid place-items-center p-10 text-sm text-slate-500">
+              <Loader2 className="mb-2 h-5 w-5 animate-spin" />
+              Cargando pagos
+            </div>
+          ) : (
+            <DataTable columns={paymentColumns} emptyText="No hay pagos registrados." rows={paymentRows} />
+          )}
+      </div>
+
+      <Modal
+        onClose={closePaymentModal}
+        open={paymentModalOpen}
+        title="Registrar nuevo pago"
+      >
+        <form className="grid gap-5" onSubmit={handleSubmit(onSubmit)}>
+          <div className="surface-muted flex items-start gap-3 p-4">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">
               <CreditCard className="h-5 w-5" />
             </span>
             <div>
-              <h2 className="text-base font-semibold text-slate-950 dark:text-white">Nuevo abono</h2>
-              <p className="text-sm text-slate-500 dark:text-slate-400">Primero elige cliente o contrato.</p>
+              <p className="font-semibold text-slate-950 dark:text-white">Selecciona el contrato y la cuota</p>
+              <p className="mt-1 text-sm leading-6 text-slate-500 dark:text-slate-400">
+                El saldo se completa automáticamente; puedes reducir el monto para registrar un abono parcial.
+              </p>
             </div>
           </div>
 
-          <div className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
               <span className="field-label">Persona del contrato</span>
               <select className="field-input" {...register('cliente_id')}>
                 <option value="">Todas las personas</option>
                 {clientes.map((cliente) => (
-                  <option key={cliente.id} value={cliente.id}>
-                    {cliente.nombre}
-                  </option>
+                  <option key={cliente.id} value={cliente.id}>{cliente.nombre}</option>
                 ))}
               </select>
             </label>
@@ -564,102 +607,93 @@ export default function Pagos() {
               <span className="field-label">Contrato</span>
               <select
                 className="field-input"
-                {...register('prestamo_id', {
-                  required: requiredMessage('Contrato'),
-                })}
+                {...register('prestamo_id', { required: requiredMessage('Contrato') })}
               >
                 <option value="">Seleccionar contrato</option>
                 {loanOptions.map((loan) => (
                   <option key={loan.id} value={loan.id}>
-                    {loan.cliente} - inicio pago {formatDate(loan.fecha_inicio_pago || loan.fecha_inicio)} - saldo{' '}
-                    {money(loan.saldo ?? loan.total_pagar)}
+                    {loan.cliente} · saldo {money(loan.saldo ?? loan.total_pagar)}
                   </option>
                 ))}
               </select>
               {errors.prestamo_id ? <p className="field-error">{errors.prestamo_id.message}</p> : null}
             </label>
+          </div>
 
-            {selectedLoanSummary ? (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-500/20 dark:bg-emerald-500/10">
-                <p className="text-xs font-semibold uppercase tracking-normal text-emerald-700 dark:text-emerald-300">
-                  Saldo contractual completo
-                </p>
-                <p className="mt-1 text-xl font-semibold tabular-nums text-slate-950 dark:text-white">
-                  {money(selectedLoanSummary.balance)}
-                </p>
-                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+          {selectedLoanSummary ? (
+            <div className="payment-loan-summary">
+              <div>
+                <p>Saldo total del préstamo</p>
+                <strong>{money(selectedLoanSummary.balance)}</strong>
+                <span>
                   {selectedLoanSummary.pendingCount}{' '}
                   {selectedLoanSummary.pendingCount === 1 ? 'cuota pendiente' : 'cuotas pendientes'}
-                </p>
-                <button
-                  className="btn-secondary mt-4 w-full border-emerald-300 text-emerald-800 dark:border-emerald-500/30 dark:text-emerald-200"
-                  disabled={selectedLoanSummary.balance <= 0}
-                  onClick={openSettlement}
-                  type="button"
-                >
-                  Liquidar préstamo completo
-                </button>
-                <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">
-                  Paga de una vez todo el capital e interés contractual que todavía está pendiente.
-                </p>
+                </span>
               </div>
-            ) : null}
-
-            <label className="block">
-              <span className="field-label">Cuota del contrato</span>
-              <select
-                className="field-input"
-                disabled={!selectedLoanId}
-                {...register('cuota_id', {
-                  required: requiredMessage('Cuota'),
-                })}
+              <button
+                className="btn-secondary border-emerald-300 text-emerald-800 dark:border-emerald-500/30 dark:text-emerald-200"
+                disabled={selectedLoanSummary.balance <= 0}
+                onClick={openSettlement}
+                type="button"
               >
-                <option value="">{selectedLoanId ? 'Seleccionar cuota' : 'Selecciona primero un contrato'}</option>
-                {cuotaOptions.map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {row.cliente} - cuota #{row.numero} - vence {formatDate(row.fecha_vencimiento)} - saldo{' '}
-                    {money(row.balance)}
-                  </option>
-                ))}
-              </select>
-              {errors.cuota_id ? <p className="field-error">{errors.cuota_id.message}</p> : null}
+                Liquidar préstamo completo
+              </button>
+            </div>
+          ) : null}
+
+          <label className="block">
+            <span className="field-label">Cuota del contrato</span>
+            <select
+              className="field-input"
+              disabled={!selectedLoanId}
+              {...register('cuota_id', { required: requiredMessage('Cuota') })}
+            >
+              <option value="">{selectedLoanId ? 'Seleccionar cuota' : 'Selecciona primero un contrato'}</option>
+              {cuotaOptions.map((row) => (
+                <option key={row.id} value={row.id}>
+                  Cuota #{row.numero} · vence {formatDate(row.fecha_vencimiento)} · saldo {money(row.balance)}
+                </option>
+              ))}
+            </select>
+            {errors.cuota_id ? <p className="field-error">{errors.cuota_id.message}</p> : null}
+          </label>
+
+          {selectedPaymentTarget ? (
+            <div className="payment-target-summary">
+              <div>
+                <p>Pago para {selectedPaymentTarget.cliente}</p>
+                <strong>{money(selectedPaymentTarget.balance)}</strong>
+                <span>Saldo de la cuota #{selectedPaymentTarget.numero}</span>
+              </div>
+              <button
+                className="btn-secondary"
+                onClick={() => setValue('monto', selectedPaymentTarget.balance, { shouldValidate: true })}
+                type="button"
+              >
+                Usar saldo completo
+              </button>
+            </div>
+          ) : null}
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <label className="block">
+              <span className="field-label">Fecha</span>
+              <input
+                className="field-input"
+                type="date"
+                {...register('fecha', { required: requiredMessage('Fecha') })}
+              />
+              {errors.fecha ? <p className="field-error">{errors.fecha.message}</p> : null}
             </label>
 
-            {selectedPaymentTarget ? (
-              <div className="surface-muted p-3 text-sm">
-                <p className="text-xs font-semibold uppercase tracking-normal text-slate-500 dark:text-slate-400">
-                  Pago para
-                </p>
-                <p className="mt-1 font-semibold text-slate-950 dark:text-white">{selectedPaymentTarget.cliente}</p>
-                <p className="mt-1 text-slate-500 dark:text-slate-400">
-                  Cuota #{selectedPaymentTarget.numero} · Saldo {money(selectedPaymentTarget.balance)}
-                </p>
-                <button
-                  className="mt-3 text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-300"
-                  onClick={() => setValue('monto', selectedPaymentTarget.balance, { shouldValidate: true })}
-                  type="button"
-                >
-                  Usar saldo total
-                </button>
-              </div>
-            ) : null}
-
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
-              <label className="block">
-                <span className="field-label">Fecha</span>
-                <input className="field-input" type="date" {...register('fecha')} />
-              </label>
-              <label className="block">
-                <span className="field-label">Metodo</span>
-                <select className="field-input" {...register('metodo')}>
-                  {PAYMENT_METHODS.map((method) => (
-                    <option key={method} value={method}>
-                      {method}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+            <label className="block">
+              <span className="field-label">Método</span>
+              <select className="field-input" {...register('metodo')}>
+                {PAYMENT_METHODS.map((method) => (
+                  <option key={method} value={method}>{method}</option>
+                ))}
+              </select>
+            </label>
 
             <label className="block">
               <span className="field-label">Monto</span>
@@ -676,40 +710,35 @@ export default function Pagos() {
                 })}
               />
               {errors.monto ? <p className="field-error">{errors.monto.message}</p> : null}
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Puedes ingresar un abono parcial o cubrir el saldo completo.
-              </p>
-            </label>
-
-            <label className="block">
-              <span className="field-label">Observacion</span>
-              <textarea className="field-input min-h-24 resize-y" {...register('observacion')} />
             </label>
           </div>
 
-          <button className="btn-primary mt-5 w-full" disabled={isSubmitting || loading} type="submit">
-            {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-            Registrar abono
-          </button>
-        </form>
+          <label className="block">
+            <span className="field-label">Observación</span>
+            <textarea
+              className="field-input min-h-20 resize-y"
+              placeholder="Detalle opcional del pago"
+              {...register('observacion')}
+            />
+          </label>
 
-        <div>
-          <div className="mb-3">
-            <h2 className="text-base font-semibold text-slate-950 dark:text-white">Historial de pagos</h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Los registros corregidos o anulados permanecen visibles y dejan de afectar el saldo.
+          {paymentError ? (
+            <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200" role="alert">
+              {paymentError}
             </p>
+          ) : null}
+
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button className="btn-secondary" disabled={isSubmitting} onClick={closePaymentModal} type="button">
+              Cancelar
+            </button>
+            <button className="btn-primary" disabled={isSubmitting || loading} type="submit">
+              {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Registrar pago
+            </button>
           </div>
-          {loading ? (
-            <div className="surface grid place-items-center p-10 text-sm text-slate-500">
-              <Loader2 className="mb-2 h-5 w-5 animate-spin" />
-              Cargando pagos
-            </div>
-          ) : (
-            <DataTable columns={paymentColumns} emptyText="No hay pagos registrados." rows={paymentRows} />
-          )}
-        </div>
-      </div>
+        </form>
+      </Modal>
 
       <Modal
         onClose={closeCorrection}

@@ -66,6 +66,7 @@ Mantener una distribución aproximada 60/30/10: lienzo neutro, superficies de pa
 - Fondo hundido `--ledger-inset`; al enfocar cambia a `--ledger-paper` y anillo `--banknote-soft`.
 - Etiqueta de 12 px/600 sobre el campo; error de 12 px/500 debajo.
 - Cada formulario debe incluir estados de envío, error y éxito, y bloquear envíos repetidos.
+- En Pagos, el formulario de registro no ocupa una columna permanente: se abre desde el botón principal en un modal. Cliente y contrato comparten fila; fecha, método y monto comparten una segunda fila; saldo de cuota y liquidación usan resúmenes financieros visibles antes de confirmar.
 
 ### Superficies y métricas
 
