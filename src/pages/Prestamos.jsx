@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
-import { Edit3, Loader2, Plus, Trash2 } from 'lucide-react'
+import { Archive, Edit3, Loader2, Plus, Trash2 } from 'lucide-react'
 import Badge from '../components/Badge'
 import DataTable from '../components/DataTable'
 import Modal from '../components/Modal'
@@ -28,6 +28,10 @@ function canEditLoan(loan) {
   return status !== 'APROBADO' && status !== 'FIRMADO'
 }
 
+function canCloseLoan(loan) {
+  return loan?.estado !== 'CERRADO' && Number(loan?.saldo ?? loan?.total_pagar) <= 0.009
+}
+
 export default function Prestamos() {
   const { supabase, user } = useAuth()
   const [open, setOpen] = useState(false)
@@ -37,6 +41,7 @@ export default function Prestamos() {
   const [avales, setAvales] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
   const {
     formState: { errors, isSubmitting },
     handleSubmit,
@@ -266,6 +271,24 @@ export default function Prestamos() {
     await load()
   }
 
+  async function closePaidLoan(row) {
+    const confirmed = window.confirm(
+      `¿Dar de baja el contrato de ${row.cliente}? El historial de cuotas y pagos se conservará.`,
+    )
+    if (!confirmed) return
+    setError('')
+    setSuccess('')
+    const { error: closeError } = await supabase.rpc('cerrar_prestamo_pagado', {
+      p_prestamo_id: row.id,
+    })
+    if (closeError) {
+      setError(friendlyError(closeError))
+      return
+    }
+    setSuccess('Contrato pagado dado de baja. El historial se conserva para consulta.')
+    await load()
+  }
+
   const columns = [
     {
       header: 'Cliente',
@@ -303,6 +326,16 @@ export default function Prestamos() {
       render: (row) => (
         <div className="flex gap-2">
           <button
+            aria-label="Dar de baja contrato pagado"
+            className="icon-btn text-emerald-700 dark:text-emerald-300"
+            disabled={!canCloseLoan(row)}
+            onClick={() => closePaidLoan(row)}
+            title={canCloseLoan(row) ? 'Dar de baja y conservar historial' : 'Disponible cuando el saldo sea cero'}
+            type="button"
+          >
+            <Archive className="h-4 w-4" />
+          </button>
+          <button
             aria-label="Editar contrato"
             className="icon-btn"
             disabled={!canEditLoan(row)}
@@ -336,6 +369,7 @@ export default function Prestamos() {
       </div>
 
       {error ? <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
+      {success ? <p className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{success}</p> : null}
 
       {loading ? (
         <div className="surface grid place-items-center p-10 text-sm text-slate-500">

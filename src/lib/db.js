@@ -1,5 +1,42 @@
 export function friendlyError(error) {
   if (!error) return ''
+  const message = String(error.message || '')
+  const code = String(error.code || '')
+  const financialMessages = [
+    'El abono debe ser mayor que cero.',
+    'La cuota ya está pagada.',
+    'El abono no puede superar el saldo de la cuota.',
+    'El pago corregido no puede superar el saldo disponible de la cuota.',
+    'Los pagos aplicados superan el total de la cuota.',
+    'Cuota no encontrada.',
+    'Pago no encontrado.',
+    'El pago ya fue revertido.',
+    'El pago no tiene una cuota asociada.',
+    'Indica un motivo de anulación de al menos 5 caracteres.',
+    'Indica un motivo de corrección de al menos 5 caracteres.',
+    'No se puede corregir una cuota que tiene pagos aplicados.',
+    'No se puede eliminar una cuota que tiene pagos aplicados.',
+    'El contrato debe conservar al menos una cuota.',
+    'Ya existe otra cuota con ese número.',
+    'Solo se puede cerrar un contrato pagado en su totalidad.',
+    'El contrato ya está cerrado.',
+    'El contrato no tiene saldo pendiente.',
+    'No fue posible completar la liquidación del contrato.',
+  ]
+  const financialMessage = financialMessages.find((candidate) => message.includes(candidate))
+  if (financialMessage) return financialMessage
+  if (
+    code === '42703' ||
+    code === 'PGRST202' ||
+    message.includes('Could not find the function') ||
+    message.includes('schema cache') ||
+    (message.includes('column') && message.includes('does not exist'))
+  ) {
+    return 'La migración financiera está pendiente o incompleta. Ejecuta el archivo actualizado supabase/migrations.sql en el SQL Editor de Supabase y recarga la aplicación.'
+  }
+  if (code === '42501' || message.includes('permission denied') || message.includes('row-level security')) {
+    return 'Supabase rechazó la operación por permisos. Ejecuta nuevamente la migración financiera con un usuario propietario del proyecto.'
+  }
   return 'No se pudo completar la operacion. Verifica la conexion y las migraciones SQL.'
 }
 

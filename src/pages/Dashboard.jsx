@@ -1,121 +1,257 @@
-import { useEffect, useMemo, useState } from 'react'
-import {
-  AlertTriangle,
-  Banknote,
-  CalendarClock,
-  CheckCircle2,
-  Clock3,
-  HandCoins,
-  Loader2,
-  TrendingUp,
-  WalletCards,
-} from 'lucide-react'
-import Badge from '../components/Badge'
-import DataTable from '../components/DataTable'
-import StatCard from '../components/StatCard'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ArrowRight, Loader2, RefreshCw, Trophy } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { useAuth } from '../context/useAuth'
 import { friendlyError, selectUserRows } from '../lib/db'
-import { formatDate, inputDate, money } from '../utils/formatters'
+import { rankCustomersByPunctuality } from '../utils/customerRanking'
+import { inputDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
+import { installmentBalance } from '../utils/paymentCalculator'
+
+function ratingClass(rating) {
+  if (rating === 'Excelente') return 'reputation-excellent'
+  if (rating === 'Bueno') return 'reputation-good'
+  if (rating === 'Regular') return 'reputation-regular'
+  if (rating === 'En riesgo') return 'reputation-risk'
+  return 'reputation-empty'
+}
 
 export default function Dashboard() {
   const { supabase, user } = useAuth()
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [prestamos, setPrestamos] = useState([])
   const [cuotas, setCuotas] = useState([])
   const [pagos, setPagos] = useState([])
+  const [clientes, setClientes] = useState([])
 
-  useEffect(() => {
-    async function load() {
-      setLoading(true)
-      const [loanResult, installmentResult, paymentResult] = await Promise.all([
-        selectUserRows(supabase, 'prestamos', user?.id),
-        selectUserRows(supabase, 'cuotas', user?.id, { order: 'fecha_vencimiento', ascending: true }),
-        selectUserRows(supabase, 'pagos', user?.id, { order: 'fecha', ascending: false }),
-      ])
-      const loadError = loanResult.error || installmentResult.error || paymentResult.error
-      if (loadError) setError(friendlyError(loadError))
-      setPrestamos(loanResult.data || [])
-      setCuotas(installmentResult.data || [])
-      setPagos(paymentResult.data || [])
-      setLoading(false)
-    }
-    load()
+  const load = useCallback(async () => {
+    const [loanResult, installmentResult, paymentResult, clientResult] = await Promise.all([
+      selectUserRows(supabase, 'prestamos', user?.id),
+      selectUserRows(supabase, 'cuotas', user?.id, { order: 'fecha_vencimiento', ascending: true }),
+      selectUserRows(supabase, 'pagos', user?.id, { order: 'fecha', ascending: false }),
+      selectUserRows(supabase, 'clientes', user?.id),
+    ])
+    const loadError = loanResult.error || installmentResult.error || paymentResult.error || clientResult.error
+    setError(loadError ? friendlyError(loadError) : '')
+    setPrestamos(loanResult.data || [])
+    setCuotas(installmentResult.data || [])
+    setPagos(paymentResult.data || [])
+    setClientes(clientResult.data || [])
+    setLoading(false)
   }, [supabase, user?.id])
 
+  const refresh = useCallback(async () => {
+    setRefreshing(true)
+    await load()
+    setRefreshing(false)
+  }, [load])
+
+  useEffect(() => {
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) load()
+    })
+    window.addEventListener('focus', refresh)
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', refresh)
+    }
+  }, [load, refresh])
+
+  const today = inputDate()
+
   const stats = useMemo(() => {
-    const today = inputDate()
-    const totalPrestado = prestamos.reduce((sum, row) => sum + Number(row.monto || 0), 0)
-    const intereses = prestamos.reduce((sum, row) => sum + Number(row.interes_total || 0), 0)
-    const totalRecuperado = pagos.reduce((sum, row) => sum + Number(row.monto || 0), 0)
-    const totalPendiente = cuotas
-      .filter((row) => row.estado !== 'PAGADA')
-      .reduce((sum, row) => sum + Number(row.total || 0), 0)
-    const cobrosHoy = cuotas.filter((row) => row.estado !== 'PAGADA' && row.fecha_vencimiento === today)
-    const vencidas = cuotas.filter((row) => getInstallmentVisualState(row) === 'VENCIDA')
-    const porVencer = cuotas.filter((row) => getInstallmentVisualState(row) === 'PROXIMA')
-    const activos = prestamos.filter((row) => row.estado !== 'CANCELADO')
+    let totalRecuperado = 0
+    let totalPendiente = 0
+    let totalPrestado = 0
+    let cobrosHoy = 0
+    let vencidas = 0
+
+    for (const loan of prestamos) {
+      totalPrestado += Number(loan.monto || 0)
+    }
+
+    for (const payment of pagos) {
+      if ((payment.estado || 'APLICADO') === 'APLICADO') {
+        totalRecuperado += Number(payment.monto || 0)
+      }
+    }
+
+    for (const installment of cuotas) {
+      const balance = installmentBalance(installment)
+      if (balance <= 0) continue
+      totalPendiente += balance
+      const visualState = getInstallmentVisualState(installment)
+      if (installment.fecha_vencimiento === today) cobrosHoy += 1
+      if (visualState === 'VENCIDA') vencidas += 1
+    }
+
+    const activos = prestamos.filter((loan) => !['CANCELADO', 'CERRADO', 'PAGADO'].includes(loan.estado)).length
 
     return {
-      activos: activos.length,
-      cobrosHoy: cobrosHoy.length,
-      intereses,
-      porVencer: porVencer.length,
+      activos,
+      cobrosHoy,
       totalPendiente,
       totalPrestado,
       totalRecuperado,
-      vencidas: vencidas.length,
+      vencidas,
     }
-  }, [cuotas, pagos, prestamos])
+  }, [cuotas, pagos, prestamos, today])
 
-  const nextInstallments = cuotas
-    .filter((row) => row.estado !== 'PAGADA')
-    .slice(0, 8)
-    .map((row) => ({ ...row, visual: getInstallmentVisualState(row) }))
+  const customerRanking = useMemo(
+    () => rankCustomersByPunctuality({ clients: clientes, installments: cuotas, loans: prestamos, today }),
+    [clientes, cuotas, prestamos, today],
+  )
 
-  const columns = [
-    { header: 'Cuota', key: 'numero', render: (row) => `#${row.numero}` },
-    { header: 'Vencimiento', key: 'fecha_vencimiento', render: (row) => formatDate(row.fecha_vencimiento) },
-    { header: 'Total', key: 'total', render: (row) => money(row.total) },
-    { header: 'Estado', key: 'estado', render: (row) => <Badge value={row.visual} /> },
-  ]
+  const portfolioTotal = stats.totalRecuperado + stats.totalPendiente
+  const recoveryRate = portfolioTotal ? Math.round((stats.totalRecuperado / portfolioTotal) * 100) : 0
 
   return (
     <section className="page-shell">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Dashboard</h1>
-          <p className="page-subtitle">
-            Resumen financiero de prestamos, recuperacion, alertas y cuotas pendientes.
-          </p>
+          <p className="eyebrow">Centro de cartera</p>
+          <h1 className="page-title mt-2">Resumen de hoy</h1>
+          <p className="page-subtitle">Saldo, cobros que requieren atención y comportamiento de pago de tus clientes.</p>
         </div>
+        <button
+          className="btn-secondary"
+          disabled={loading || refreshing}
+          onClick={refresh}
+          type="button"
+        >
+          <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+          Actualizar
+        </button>
       </div>
 
-      {error ? <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
+      {error ? (
+        <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200" role="alert">
+          {error}
+        </p>
+      ) : null}
 
       {loading ? (
         <div className="surface grid place-items-center p-10 text-sm text-slate-500">
           <Loader2 className="mb-2 h-5 w-5 animate-spin" />
-          Calculando indicadores
+          Calculando cartera
         </div>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard icon={HandCoins} label="Total prestado" value={money(stats.totalPrestado)} />
-            <StatCard icon={Banknote} label="Total recuperado" tone="blue" value={money(stats.totalRecuperado)} />
-            <StatCard icon={WalletCards} label="Total pendiente" tone="amber" value={money(stats.totalPendiente)} />
-            <StatCard icon={TrendingUp} label="Intereses generados" tone="emerald" value={money(stats.intereses)} />
-            <StatCard icon={CalendarClock} label="Cobros de hoy" tone="blue" value={stats.cobrosHoy} />
-            <StatCard icon={AlertTriangle} label="Cuotas vencidas" tone="red" value={stats.vencidas} />
-            <StatCard icon={Clock3} label="Por vencer" tone="amber" value={stats.porVencer} />
-            <StatCard icon={CheckCircle2} label="Prestamos activos" tone="slate" value={stats.activos} />
+          <div className="portfolio-hero">
+            <div className="portfolio-hero-main">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-emerald-700 dark:text-emerald-300">
+                  Saldo por recuperar
+                </p>
+                <span className="portfolio-status"><span /> Datos actualizados</span>
+              </div>
+              <p className="portfolio-amount">{money(stats.totalPendiente)}</p>
+
+              <div className="mt-7">
+                <div className="mb-2 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <span>Recuperación de cartera</span>
+                  <span className="tabular-nums text-slate-800 dark:text-slate-200">{recoveryRate}%</span>
+                </div>
+                <div className="portfolio-progress" aria-label={`${recoveryRate}% de cartera recuperada`}>
+                  <span style={{ width: `${recoveryRate}%` }} />
+                </div>
+              </div>
+
+              <div className="mt-6 flex flex-wrap gap-3">
+                <Link className="btn-primary" to="/pagos">Registrar pago <ArrowRight className="h-4 w-4" /></Link>
+                <Link className="btn-secondary" to="/alertas">Revisar alertas</Link>
+              </div>
+            </div>
+
+            <div className="portfolio-hero-side">
+              <div className="money-flow-item">
+                <p className="hero-side-label">Total prestado</p>
+                <p className="money-flow-value">{money(stats.totalPrestado)}</p>
+                <p className="hero-side-detail">capital colocado históricamente</p>
+              </div>
+              <div className="hero-side-divider" />
+              <div className="money-flow-item money-flow-recovered">
+                <p className="hero-side-label">Total recuperado</p>
+                <p className="money-flow-value">{money(stats.totalRecuperado)}</p>
+                <p className="hero-side-detail">{recoveryRate}% de la cartera registrada</p>
+              </div>
+            </div>
           </div>
 
-          <div>
-            <h2 className="mb-3 text-base font-semibold text-slate-950 dark:text-white">Proximos cobros</h2>
-            <DataTable columns={columns} emptyText="No hay cuotas pendientes." rows={nextInstallments} />
+          <div className="dashboard-ledger-strip surface" aria-label="Indicadores secundarios de cartera">
+            <div>
+              <p>Préstamos activos</p>
+              <strong>{stats.activos}</strong>
+              <span>Con saldo pendiente</span>
+            </div>
+            <div>
+              <p>Cobros de hoy</p>
+              <strong>{stats.cobrosHoy}</strong>
+              <span>Cuotas para seguimiento</span>
+            </div>
+            <div>
+              <p>Cuotas vencidas</p>
+              <strong className={stats.vencidas ? 'ledger-value-danger' : ''}>{stats.vencidas}</strong>
+              <span>Fuera de fecha</span>
+            </div>
           </div>
+
+          <section className="surface overflow-hidden" aria-labelledby="customer-ranking-title">
+            <div className="px-5 py-5">
+              <p className="eyebrow">Reputación de pago</p>
+              <h2 className="mt-1 text-lg font-bold tracking-tight text-slate-950 dark:text-white" id="customer-ranking-title">
+                Mejores a peores clientes
+              </h2>
+              <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                Según cuotas pagadas completamente en o antes de su vencimiento.
+              </p>
+            </div>
+
+              {customerRanking.length ? (
+                <ol className="reputation-list">
+                  {customerRanking.map((customer, index) => (
+                    <li className={`reputation-row ${index === 0 && customer.puntualidad !== null ? 'reputation-leader' : ''}`} key={customer.id}>
+                      <div className="reputation-position" aria-label={`Posición ${index + 1}`}>
+                        {index === 0 && customer.puntualidad !== null ? <Trophy className="h-4 w-4" /> : index + 1}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-slate-950 dark:text-white">{customer.nombre}</p>
+                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                              {customer.puntuales} puntuales de {customer.evaluadas} evaluadas
+                              {customer.vencidas ? ` · ${customer.vencidas} vencidas` : ''}
+                            </p>
+                          </div>
+                          <div className="text-right">
+                            <p className="reputation-rate">
+                              {customer.puntualidad === null ? '—' : `${customer.puntualidad}%`}
+                            </p>
+                            <span className={`reputation-label ${ratingClass(customer.calificacion)}`}>
+                              {customer.calificacion}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="reputation-track" aria-hidden="true">
+                          <span style={{ width: `${customer.puntualidad || 0}%` }} />
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <div className="border-t border-slate-100 px-5 py-10 text-center text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  Registra un préstamo para comenzar el historial de puntualidad.
+                </div>
+              )}
+
+            <div className="border-t border-slate-100 px-5 py-4 text-xs leading-5 text-slate-500 dark:border-slate-800 dark:text-slate-400">
+              Las cuotas futuras no bajan la calificación. Si anulas un pago, la reputación se recalcula con el nuevo estado de la cuota.
+            </div>
+          </section>
         </>
       )}
     </section>

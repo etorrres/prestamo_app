@@ -1,39 +1,60 @@
 import { NavLink } from 'react-router-dom'
-import { ShieldCheck } from 'lucide-react'
+import { ShieldCheck, Sparkles } from 'lucide-react'
 import { navigation } from '../lib/navigation'
 
-export default function Sidebar() {
+export default function Sidebar({ collapsed = false }) {
+  const operationItems = navigation.slice(0, 8)
+  const settingsItems = navigation.slice(8)
+
+  function renderLink({ icon: Icon, label, to }) {
+    return (
+      <NavLink
+        className={({ isActive }) => `sidebar-link ${isActive ? 'sidebar-link-active' : ''}`}
+        key={to}
+        title={collapsed ? label : undefined}
+        to={to}
+      >
+        <Icon className="h-[18px] w-[18px]" />
+        <span className="sidebar-link-label">{label}</span>
+        <span className="sidebar-link-dot" />
+      </NavLink>
+    )
+  }
+
   return (
-    <aside className="no-print hidden w-72 shrink-0 border-r border-slate-200 bg-white px-4 py-5 dark:border-slate-800 dark:bg-slate-950 lg:block">
-      <div className="flex items-center gap-3 px-2">
-        <div className="grid h-10 w-10 place-items-center rounded-lg bg-emerald-600 text-white">
-          <ShieldCheck className="h-5 w-5" />
+    <aside
+      className={`no-print sidebar-shell hidden lg:flex ${collapsed ? 'sidebar-shell-collapsed' : ''}`}
+      id="desktop-sidebar"
+    >
+      <div className="sidebar-brand flex items-center gap-3 px-2">
+        <div className="brand-mark">
+          <ShieldCheck className="h-5 w-5" strokeWidth={2.25} />
         </div>
-        <div>
-          <p className="text-sm font-semibold uppercase tracking-normal text-slate-500 dark:text-slate-400">
-            Prestamos
-          </p>
-          <h1 className="text-lg font-semibold text-slate-950 dark:text-white">Keydi</h1>
+        <div className="sidebar-brand-copy min-w-0">
+          <h1 className="truncate text-[15px] font-bold tracking-tight text-slate-950 dark:text-white">
+            Préstamos Keydi
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">Control de cartera</p>
         </div>
       </div>
-      <nav className="mt-8 space-y-1">
-        {navigation.map(({ icon: Icon, label, to }) => (
-          <NavLink
-            className={({ isActive }) =>
-              `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold transition ${
-                isActive
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-slate-900 dark:hover:text-white'
-              }`
-            }
-            key={to}
-            to={to}
-          >
-            <Icon className="h-5 w-5" />
-            {label}
-          </NavLink>
-        ))}
+
+      <nav className="mt-8 flex-1">
+        <p className="nav-section-label">Operación</p>
+        <div className="mt-2 space-y-1">{operationItems.map(renderLink)}</div>
+
+        <p className="nav-section-label mt-7">Sistema</p>
+        <div className="sidebar-settings-group mt-2 space-y-1">{settingsItems.map(renderLink)}</div>
       </nav>
+
+      <div className="sidebar-status" title={collapsed ? 'Operación segura' : undefined}>
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+          <Sparkles className="h-4 w-4" />
+        </span>
+        <div className="sidebar-status-copy min-w-0">
+          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">Operación segura</p>
+          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Datos vinculados a tu sesión</p>
+        </div>
+      </div>
     </aside>
   )
 }

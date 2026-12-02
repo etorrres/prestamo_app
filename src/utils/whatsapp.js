@@ -11,11 +11,11 @@ export function openWhatsapp(phone, message) {
 }
 
 export function preventiveReminder({ acreedora, cliente, cuota }) {
-  return `Hola ${cliente.nombre}. Le saluda ${acreedora.nombre}. Le recordamos que su cuota ${cuota.numero} por ${money(cuota.total)} vence el ${formatDate(cuota.fecha_vencimiento)}. Telefono registrado: ${formatPhone(cliente.telefono)}.`
+  return `Hola ${cliente.nombre}. Le saluda ${acreedora.nombre}. Le recordamos que el saldo de su cuota ${cuota.numero} por ${money(cuota.saldo ?? cuota.total)} vence el ${formatDate(cuota.fecha_vencimiento)}. Telefono registrado: ${formatPhone(cliente.telefono)}.`
 }
 
 export function overdueReminder({ acreedora, cliente, cuota }) {
-  return `Hola ${cliente.nombre}. Su cuota ${cuota.numero} por ${money(cuota.total)} se encuentra vencida desde el ${formatDate(cuota.fecha_vencimiento)}. Favor comunicarse con ${acreedora.nombre} para regularizar el pago.`
+  return `Hola ${cliente.nombre}. El saldo de su cuota ${cuota.numero} por ${money(cuota.saldo ?? cuota.total)} se encuentra vencido desde el ${formatDate(cuota.fecha_vencimiento)}. Favor comunicarse con ${acreedora.nombre} para regularizar el pago.`
 }
 
 export function paymentReceiptMessage({
@@ -36,10 +36,10 @@ export function paymentReceiptMessage({
     '',
     `Cliente: *${safeText(cliente.nombre)}*`,
     `Numero de prestamo: *${loanNumber || 'N/D'}*`,
-    `Cuota pagada: *#${cuota.numero || 'N/D'}*`,
+    `Cuota asociada: *#${cuota.numero || 'N/D'}*`,
     `Fecha de pago: *${formatDate(fecha)}*`,
     `Metodo de pago: *${safeText(metodo)}*`,
-    `Monto pagado: *${money(monto)}*`,
+    `Abono registrado: *${money(monto)}*`,
     `Saldo anterior: *${money(saldoAnterior)}*`,
     `Saldo pendiente: *${money(saldoPendiente)}*`,
     `Acreedora: *${safeText(acreedora?.nombre)}*`,

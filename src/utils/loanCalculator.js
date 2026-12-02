@@ -1,4 +1,4 @@
-import { inputDate } from './formatters'
+import { inputDate } from './formatters.js'
 
 function cents(value) {
   return Math.round((Number(value) || 0) * 100)
@@ -147,5 +147,6 @@ export function getInstallmentVisualState(cuota) {
   if (due === today) return 'HOY'
   const diff = Math.ceil((new Date(`${due}T00:00:00`) - new Date(`${today}T00:00:00`)) / 86_400_000)
   if (diff <= 3) return 'PROXIMA'
+  if (cuota.estado === 'PARCIAL') return 'PARCIAL'
   return 'PENDIENTE'
 }

@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
-import { CreditCard, Loader2, MessageCircle } from 'lucide-react'
+import { CreditCard, Edit3, Loader2, MessageCircle, RotateCcw, Save } from 'lucide-react'
+import Badge from '../components/Badge'
 import DataTable from '../components/DataTable'
+import Modal from '../components/Modal'
 import { useAuth } from '../context/useAuth'
 import { loadConfiguration } from '../lib/configuration'
 import { PAYMENT_METHODS } from '../lib/constants'
-import { auditFields, friendlyError, selectUserRows } from '../lib/db'
+import { friendlyError, selectUserRows } from '../lib/db'
 import { formatDate, inputDate, money } from '../utils/formatters'
+import { installmentBalance, summarizeLoanInstallments } from '../utils/paymentCalculator'
 import { requiredMessage, validatePositiveMoney } from '../utils/validators'
 import { openWhatsapp, paymentReceiptMessage } from '../utils/whatsapp'
 
@@ -20,6 +23,20 @@ const defaultValues = {
   prestamo_id: '',
 }
 
+const correctionDefaultValues = {
+  fecha: inputDate(),
+  metodo: 'EFECTIVO',
+  monto: '',
+  motivo: '',
+  observacion: '',
+}
+
+const settlementDefaultValues = {
+  fecha: inputDate(),
+  metodo: 'EFECTIVO',
+  observacion: 'Liquidación anticipada',
+}
+
 export default function Pagos() {
   const { supabase, user } = useAuth()
   const [cuotas, setCuotas] = useState([])
@@ -28,6 +45,13 @@ export default function Pagos() {
   const [pagos, setPagos] = useState([])
   const [acreedora, setAcreedora] = useState(null)
   const [receipt, setReceipt] = useState(null)
+  const [correctingPayment, setCorrectingPayment] = useState(null)
+  const [voidingPayment, setVoidingPayment] = useState(null)
+  const [settlingLoan, setSettlingLoan] = useState(null)
+  const [voidReason, setVoidReason] = useState('')
+  const [voiding, setVoiding] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [settlementError, setSettlementError] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -39,6 +63,18 @@ export default function Pagos() {
     setValue,
     control,
   } = useForm({ defaultValues })
+  const {
+    formState: { errors: correctionErrors, isSubmitting: isCorrecting },
+    handleSubmit: handleCorrectionSubmit,
+    register: registerCorrection,
+    reset: resetCorrection,
+  } = useForm({ defaultValues: correctionDefaultValues })
+  const {
+    formState: { isSubmitting: isSettling },
+    handleSubmit: handleSettlementSubmit,
+    register: registerSettlement,
+    reset: resetSettlement,
+  } = useForm({ defaultValues: settlementDefaultValues })
 
   useEffect(() => {
     load()
@@ -69,11 +105,10 @@ export default function Pagos() {
     const loans = new Map(prestamos.map((row) => [row.id, row]))
     const clients = new Map(clientes.map((row) => [row.id, row]))
     return cuotas
-      .filter((cuota) => cuota.estado !== 'PAGADA')
       .map((cuota) => {
         const loan = loans.get(cuota.prestamo_id)
         const client = clients.get(loan?.cliente_id)
-        const balance = Math.max(0, Number(cuota.total || 0) - Number(cuota.pagado || 0))
+        const balance = installmentBalance(cuota)
         return {
           ...cuota,
           balance,
@@ -83,6 +118,7 @@ export default function Pagos() {
           prestamo_id: loan?.id || cuota.prestamo_id,
         }
       })
+      .filter((cuota) => cuota.balance > 0)
   }, [clientes, cuotas, prestamos])
 
   const selectedClientId = useWatch({ control, name: 'cliente_id' })
@@ -92,7 +128,7 @@ export default function Pagos() {
   const loanOptions = useMemo(() => {
     const clients = new Map(clientes.map((row) => [row.id, row]))
     return prestamos
-      .filter((loan) => loan.estado !== 'CANCELADO')
+      .filter((loan) => loan.estado !== 'CERRADO' && Number(loan.saldo ?? loan.total_pagar) > 0)
       .filter((loan) => (selectedClientId ? loan.cliente_id === selectedClientId : true))
       .map((loan) => {
         const client = clients.get(loan.cliente_id)
@@ -113,6 +149,22 @@ export default function Pagos() {
     [cuotaOptions, selectedCuotaId],
   )
 
+  const selectedLoanSummary = useMemo(() => {
+    if (!selectedLoanId) return null
+    const loan = prestamos.find((row) => row.id === selectedLoanId)
+    if (!loan) return null
+    const client = clientes.find((row) => row.id === loan.cliente_id)
+    const loanInstallments = cuotas.filter((row) => row.prestamo_id === loan.id)
+    const summary = summarizeLoanInstallments(loanInstallments)
+
+    return {
+      ...loan,
+      balance: summary.saldo,
+      cliente: client?.nombre || 'Sin cliente',
+      pendingCount: loanInstallments.filter((row) => installmentBalance(row) > 0).length,
+    }
+  }, [clientes, cuotas, prestamos, selectedLoanId])
+
   const paymentRows = useMemo(() => {
     const loans = new Map(prestamos.map((row) => [row.id, row]))
     const clients = new Map(clientes.map((row) => [row.id, row]))
@@ -127,9 +179,26 @@ export default function Pagos() {
         ...pago,
         cliente: client?.nombre || 'Sin cliente',
         cuota_numero: installment?.numero || 'N/D',
+        estado: pago.estado || 'APLICADO',
       }
     })
   }, [clientes, cuotas, pagos, prestamos])
+
+  const correctionLimit = useMemo(() => {
+    if (!correctingPayment?.cuota_id) return 0
+    const installment = cuotas.find((row) => row.id === correctingPayment.cuota_id)
+    if (!installment) return 0
+
+    const otherApplied = pagos.reduce((total, payment) => {
+      const isOtherApplied =
+        payment.cuota_id === correctingPayment.cuota_id &&
+        payment.id !== correctingPayment.id &&
+        (payment.estado || 'APLICADO') === 'APLICADO'
+      return isOtherApplied ? total + Number(payment.monto || 0) : total
+    }, 0)
+
+    return Math.max(0, Number(installment.total || 0) - otherApplied)
+  }, [correctingPayment, cuotas, pagos])
 
   useEffect(() => {
     const selectedLoan = prestamos.find((loan) => loan.id === selectedLoanId)
@@ -182,81 +251,27 @@ export default function Pagos() {
     }
 
     const paymentAmount = Number(values.monto)
-    const selectedBalance = Math.max(0, Number(selected.total || 0) - Number(selected.pagado || 0))
-    if (paymentAmount + 0.009 < selectedBalance) {
-      setError('El monto debe cubrir el saldo de la cuota para marcarla como pagada.')
+    const selectedBalance = installmentBalance(selected)
+    if (Math.round(paymentAmount * 100) > Math.round(selectedBalance * 100)) {
+      setError('El abono no puede superar el saldo de la cuota.')
       return
     }
 
     const previousLoanInstallments = cuotas.filter((cuota) => cuota.prestamo_id === selected.prestamo_id)
-    const previousBalance = previousLoanInstallments.reduce(
-      (sum, cuota) => sum + Math.max(0, Number(cuota.total || 0) - Number(cuota.pagado || 0)),
-      0,
-    )
-    const nextPaid = Math.max(Number(selected.pagado || 0) + paymentAmount, Number(selected.total || 0))
+    const previousBalance = summarizeLoanInstallments(previousLoanInstallments).saldo
 
-    const paymentPayload = {
-      cuota_id: selected.id,
-      fecha: values.fecha,
-      metodo: values.metodo,
-      monto: paymentAmount,
-      observacion: values.observacion?.trim() || null,
-      prestamo_id: selected.prestamo_id,
-    }
-
-    const { error: paymentError } = await supabase
-      .from('pagos')
-      .insert({ ...paymentPayload, ...auditFields(user.id, true) })
+    const { data: result, error: paymentError } = await supabase
+      .rpc('registrar_abono', {
+        p_cuota_id: selected.id,
+        p_fecha: values.fecha,
+        p_metodo: values.metodo,
+        p_monto: paymentAmount,
+        p_observacion: values.observacion?.trim() || null,
+      })
+      .single()
 
     if (paymentError) {
       setError(friendlyError(paymentError))
-      return
-    }
-
-    const { error: installmentError } = await supabase
-      .from('cuotas')
-      .update({
-        ...auditFields(user.id),
-        estado: 'PAGADA',
-        fecha_pago: values.fecha,
-        pagado: Number(nextPaid.toFixed(2)),
-      })
-      .eq('id', selected.id)
-      .eq('user_id', user.id)
-
-    if (installmentError) {
-      setError(friendlyError(installmentError))
-      return
-    }
-
-    const updatedCuotas = cuotas.map((cuota) =>
-      cuota.id === selected.id
-        ? {
-            ...cuota,
-            estado: 'PAGADA',
-            pagado: Number(nextPaid.toFixed(2)),
-          }
-        : cuota,
-    )
-    const loanInstallments = updatedCuotas.filter((cuota) => cuota.prestamo_id === selected.prestamo_id)
-    const saldo = loanInstallments.reduce(
-      (sum, cuota) => sum + Math.max(0, Number(cuota.total || 0) - Number(cuota.pagado || 0)),
-      0,
-    )
-    const loanStatus = loanInstallments.every((cuota) => cuota.estado === 'PAGADA') ? 'CANCELADO' : 'ACTIVO'
-
-    const { error: loanError } = await supabase
-      .from('prestamos')
-      .update({
-        ...auditFields(user.id),
-        estado: loanStatus,
-        saldo: Number(saldo.toFixed(2)),
-      })
-      .eq('id', selected.prestamo_id)
-      .eq('user_id', user.id)
-
-    if (loanError) {
-      setError(friendlyError(loanError))
       return
     }
 
@@ -269,7 +284,7 @@ export default function Pagos() {
       monto: paymentAmount,
       prestamo: loan,
       saldoAnterior: previousBalance,
-      saldoPendiente: saldo,
+      saldoPendiente: result.prestamo_saldo,
     })
 
     setReceipt({
@@ -277,7 +292,145 @@ export default function Pagos() {
       phone: client.telefono,
     })
     reset(defaultValues)
-    setSuccess('Pago registrado correctamente.')
+    setSuccess(
+      result.cuota_estado === 'PAGADA'
+        ? result.prestamo_estado === 'PAGADO'
+          ? 'Pago total registrado. El contrato quedó pagado y ya puede darse de baja.'
+          : 'Pago total registrado. La cuota quedó pagada.'
+        : `Abono parcial registrado. Saldo pendiente de la cuota: ${money(result.cuota_saldo)}.`,
+    )
+    await load()
+  }
+
+  function openCorrection(row) {
+    setError('')
+    setSuccess('')
+    setActionError('')
+    setCorrectingPayment(row)
+    resetCorrection({
+      fecha: row.fecha || inputDate(),
+      metodo: row.metodo || 'EFECTIVO',
+      monto: row.monto,
+      motivo: '',
+      observacion: row.observacion || '',
+    })
+  }
+
+  function closeCorrection() {
+    if (isCorrecting) return
+    setCorrectingPayment(null)
+    setActionError('')
+  }
+
+  async function correctPayment(values) {
+    if (!correctingPayment) return
+    setActionError('')
+    const correctedAmount = Number(values.monto)
+    if (Math.round(correctedAmount * 100) > Math.round(correctionLimit * 100)) {
+      setActionError('El pago corregido no puede superar el saldo disponible de la cuota.')
+      return
+    }
+
+    const { error: correctionError } = await supabase.rpc('corregir_pago', {
+      p_fecha: values.fecha,
+      p_metodo: values.metodo,
+      p_monto: correctedAmount,
+      p_motivo: values.motivo.trim(),
+      p_observacion: values.observacion?.trim() || null,
+      p_pago_id: correctingPayment.id,
+    })
+
+    if (correctionError) {
+      setActionError(friendlyError(correctionError))
+      return
+    }
+
+    setCorrectingPayment(null)
+    setSuccess('Pago corregido. El registro original se conservó y los saldos fueron recalculados.')
+    await load()
+  }
+
+  function openVoid(row) {
+    setError('')
+    setSuccess('')
+    setActionError('')
+    setVoidReason('')
+    setVoidingPayment(row)
+  }
+
+  function closeVoid() {
+    if (voiding) return
+    setVoidingPayment(null)
+    setVoidReason('')
+    setActionError('')
+  }
+
+  async function voidPayment() {
+    if (!voidingPayment) return
+    const reason = voidReason.trim()
+    if (reason.length < 5) {
+      setActionError('Indica un motivo de anulación de al menos 5 caracteres.')
+      return
+    }
+
+    setVoiding(true)
+    setActionError('')
+    const { error: voidError } = await supabase.rpc('anular_pago', {
+      p_motivo: reason,
+      p_pago_id: voidingPayment.id,
+    })
+
+    if (voidError) {
+      setActionError(friendlyError(voidError))
+      setVoiding(false)
+      return
+    }
+
+    setVoiding(false)
+    setVoidingPayment(null)
+    setVoidReason('')
+    setSuccess('Pago anulado. El historial se conservó y los saldos fueron recalculados.')
+    await load()
+  }
+
+  function openSettlement() {
+    if (!selectedLoanSummary || selectedLoanSummary.balance <= 0) return
+    setError('')
+    setSuccess('')
+    setSettlementError('')
+    setSettlingLoan(selectedLoanSummary)
+    resetSettlement(settlementDefaultValues)
+  }
+
+  function closeSettlement() {
+    if (isSettling) return
+    setSettlingLoan(null)
+    setSettlementError('')
+  }
+
+  async function settleLoan(values) {
+    if (!settlingLoan) return
+    setSettlementError('')
+
+    const { data: result, error: settlementRpcError } = await supabase
+      .rpc('liquidar_prestamo', {
+        p_fecha: values.fecha,
+        p_metodo: values.metodo,
+        p_observacion: values.observacion?.trim() || 'Liquidación anticipada',
+        p_prestamo_id: settlingLoan.id,
+      })
+      .single()
+
+    if (settlementRpcError) {
+      setSettlementError(friendlyError(settlementRpcError))
+      return
+    }
+
+    setSettlingLoan(null)
+    reset(defaultValues)
+    setSuccess(
+      `Liquidación anticipada registrada por ${money(result.monto_aplicado)}. ${result.cuotas_pagadas} ${result.cuotas_pagadas === 1 ? 'cuota quedó pagada' : 'cuotas quedaron pagadas'} y el préstamo quedó PAGADO.`,
+    )
     await load()
   }
 
@@ -295,7 +448,50 @@ export default function Pagos() {
     { header: 'Fecha', key: 'fecha', render: (row) => formatDate(row.fecha) },
     { header: 'Monto', key: 'monto', render: (row) => money(row.monto) },
     { header: 'Metodo', key: 'metodo' },
-    { header: 'Observacion', key: 'observacion', render: (row) => row.observacion || 'Sin observacion' },
+    {
+      header: 'Detalle',
+      key: 'observacion',
+      render: (row) => (
+        <div className="max-w-64">
+          <p>{row.observacion || 'Sin observación'}</p>
+          {row.motivo_reversion ? (
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Motivo: {row.motivo_reversion}</p>
+          ) : null}
+        </div>
+      ),
+    },
+    { header: 'Estado', key: 'estado', render: (row) => <Badge value={row.estado} /> },
+    {
+      header: 'Acciones',
+      key: 'acciones',
+      render: (row) =>
+        row.estado === 'APLICADO' ? (
+          <div className="flex flex-wrap gap-2">
+            <button
+              aria-label={`Corregir pago de ${row.cliente}`}
+              className="btn-secondary min-h-10 px-3 py-2 text-xs hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 dark:hover:border-emerald-500/30 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-300"
+              onClick={() => openCorrection(row)}
+              title="Corregir pago"
+              type="button"
+            >
+              <Edit3 className="h-4 w-4" />
+              Corregir
+            </button>
+            <button
+              aria-label={`Anular pago de ${row.cliente}`}
+              className="btn-secondary min-h-10 px-3 py-2 text-xs text-red-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 dark:text-red-300 dark:hover:border-red-500/30 dark:hover:bg-red-500/10 dark:hover:text-red-200"
+              onClick={() => openVoid(row)}
+              title="Anular pago"
+              type="button"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Anular
+            </button>
+          </div>
+        ) : (
+          <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">Histórico</span>
+        ),
+    },
   ]
 
   return (
@@ -304,13 +500,21 @@ export default function Pagos() {
         <div>
           <h1 className="page-title">Pagos</h1>
           <p className="page-subtitle">
-            Registra pagos por cuota, actualiza saldos y cancela prestamos cuando todas las cuotas esten pagadas.
+            Registra, corrige o anula abonos sin perder el historial. Los saldos se recalculan automáticamente.
           </p>
         </div>
       </div>
 
-      {error ? <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
-      {success ? <p className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{success}</p> : null}
+      {error ? (
+        <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {success ? (
+        <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700 dark:border-emerald-500/20 dark:bg-emerald-500/10 dark:text-emerald-200" role="status">
+          {success}
+        </p>
+      ) : null}
       {receipt ? (
         <div className="surface flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
@@ -338,7 +542,7 @@ export default function Pagos() {
               <CreditCard className="h-5 w-5" />
             </span>
             <div>
-              <h2 className="text-base font-semibold text-slate-950 dark:text-white">Nuevo pago</h2>
+              <h2 className="text-base font-semibold text-slate-950 dark:text-white">Nuevo abono</h2>
               <p className="text-sm text-slate-500 dark:text-slate-400">Primero elige cliente o contrato.</p>
             </div>
           </div>
@@ -375,6 +579,32 @@ export default function Pagos() {
               {errors.prestamo_id ? <p className="field-error">{errors.prestamo_id.message}</p> : null}
             </label>
 
+            {selectedLoanSummary ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 dark:border-emerald-500/20 dark:bg-emerald-500/10">
+                <p className="text-xs font-semibold uppercase tracking-normal text-emerald-700 dark:text-emerald-300">
+                  Saldo contractual completo
+                </p>
+                <p className="mt-1 text-xl font-semibold tabular-nums text-slate-950 dark:text-white">
+                  {money(selectedLoanSummary.balance)}
+                </p>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                  {selectedLoanSummary.pendingCount}{' '}
+                  {selectedLoanSummary.pendingCount === 1 ? 'cuota pendiente' : 'cuotas pendientes'}
+                </p>
+                <button
+                  className="btn-secondary mt-4 w-full border-emerald-300 text-emerald-800 dark:border-emerald-500/30 dark:text-emerald-200"
+                  disabled={selectedLoanSummary.balance <= 0}
+                  onClick={openSettlement}
+                  type="button"
+                >
+                  Liquidar préstamo completo
+                </button>
+                <p className="mt-2 text-xs leading-5 text-slate-500 dark:text-slate-400">
+                  Paga de una vez todo el capital e interés contractual que todavía está pendiente.
+                </p>
+              </div>
+            ) : null}
+
             <label className="block">
               <span className="field-label">Cuota del contrato</span>
               <select
@@ -404,6 +634,13 @@ export default function Pagos() {
                 <p className="mt-1 text-slate-500 dark:text-slate-400">
                   Cuota #{selectedPaymentTarget.numero} · Saldo {money(selectedPaymentTarget.balance)}
                 </p>
+                <button
+                  className="mt-3 text-xs font-semibold text-emerald-700 hover:text-emerald-800 dark:text-emerald-300"
+                  onClick={() => setValue('monto', selectedPaymentTarget.balance, { shouldValidate: true })}
+                  type="button"
+                >
+                  Usar saldo total
+                </button>
               </div>
             ) : null}
 
@@ -429,6 +666,8 @@ export default function Pagos() {
               <input
                 className="field-input"
                 inputMode="decimal"
+                max={selectedPaymentTarget?.balance || undefined}
+                min="0.01"
                 step="0.01"
                 type="number"
                 {...register('monto', {
@@ -437,6 +676,9 @@ export default function Pagos() {
                 })}
               />
               {errors.monto ? <p className="field-error">{errors.monto.message}</p> : null}
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Puedes ingresar un abono parcial o cubrir el saldo completo.
+              </p>
             </label>
 
             <label className="block">
@@ -447,12 +689,17 @@ export default function Pagos() {
 
           <button className="btn-primary mt-5 w-full" disabled={isSubmitting || loading} type="submit">
             {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-            Registrar pago
+            Registrar abono
           </button>
         </form>
 
         <div>
-          <h2 className="mb-3 text-base font-semibold text-slate-950 dark:text-white">Historial de pagos</h2>
+          <div className="mb-3">
+            <h2 className="text-base font-semibold text-slate-950 dark:text-white">Historial de pagos</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Los registros corregidos o anulados permanecen visibles y dejan de afectar el saldo.
+            </p>
+          </div>
           {loading ? (
             <div className="surface grid place-items-center p-10 text-sm text-slate-500">
               <Loader2 className="mb-2 h-5 w-5 animate-spin" />
@@ -463,6 +710,230 @@ export default function Pagos() {
           )}
         </div>
       </div>
+
+      <Modal
+        onClose={closeCorrection}
+        open={Boolean(correctingPayment)}
+        title={`Corregir pago · Cuota #${correctingPayment?.cuota_numero || ''}`}
+      >
+        <form className="grid gap-5" onSubmit={handleCorrectionSubmit(correctPayment)}>
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-500/20 dark:bg-amber-500/10">
+            <p className="font-semibold text-amber-900 dark:text-amber-200">El pago original no será eliminado.</p>
+            <p className="mt-1 text-sm leading-6 text-amber-800 dark:text-amber-300">
+              Quedará marcado como corregido y se creará un reemplazo aplicado a la misma cuota.
+            </p>
+          </div>
+
+          {correctingPayment ? (
+            <dl className="surface-muted grid grid-cols-2 gap-4 p-4 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">Cliente</dt>
+                <dd className="mt-1 font-semibold text-slate-950 dark:text-white">{correctingPayment.cliente}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">Monto original</dt>
+                <dd className="mt-1 font-semibold text-slate-950 dark:text-white">{money(correctingPayment.monto)}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">Máximo permitido</dt>
+                <dd className="mt-1 font-semibold text-slate-950 dark:text-white">{money(correctionLimit)}</dd>
+              </div>
+            </dl>
+          ) : null}
+
+          {actionError ? (
+            <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200" role="alert">
+              {actionError}
+            </p>
+          ) : null}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="field-label">Monto corregido</span>
+              <input
+                className="field-input"
+                inputMode="decimal"
+                max={correctionLimit || undefined}
+                min="0.01"
+                step="0.01"
+                type="number"
+                {...registerCorrection('monto', {
+                  required: requiredMessage('Monto'),
+                  validate: validatePositiveMoney,
+                })}
+              />
+              {correctionErrors.monto ? <p className="field-error">{correctionErrors.monto.message}</p> : null}
+            </label>
+            <label className="block">
+              <span className="field-label">Fecha corregida</span>
+              <input className="field-input" type="date" {...registerCorrection('fecha', { required: true })} />
+              {correctionErrors.fecha ? <p className="field-error">Campo obligatorio.</p> : null}
+            </label>
+            <label className="block">
+              <span className="field-label">Método</span>
+              <select className="field-input" {...registerCorrection('metodo')}>
+                {PAYMENT_METHODS.map((method) => (
+                  <option key={method} value={method}>{method}</option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="field-label">Observación corregida</span>
+              <input className="field-input" {...registerCorrection('observacion')} />
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="field-label">Motivo de la corrección</span>
+            <textarea
+              className="field-input min-h-24 resize-y"
+              placeholder="Ejemplo: se digitó un monto incorrecto"
+              {...registerCorrection('motivo', {
+                minLength: { message: 'Escribe al menos 5 caracteres.', value: 5 },
+                required: 'El motivo es obligatorio.',
+              })}
+            />
+            {correctionErrors.motivo ? <p className="field-error">{correctionErrors.motivo.message}</p> : null}
+          </label>
+
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button className="btn-secondary" disabled={isCorrecting} onClick={closeCorrection} type="button">
+              Cancelar
+            </button>
+            <button className="btn-primary" disabled={isCorrecting} type="submit">
+              {isCorrecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Guardar corrección
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        onClose={closeSettlement}
+        open={Boolean(settlingLoan)}
+        title="Liquidar préstamo anticipadamente"
+      >
+        <form className="grid gap-5" onSubmit={handleSettlementSubmit(settleLoan)}>
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 dark:border-amber-500/20 dark:bg-amber-500/10">
+            <p className="font-semibold text-amber-900 dark:text-amber-200">Se pagarán todas las cuotas pendientes.</p>
+            <p className="mt-1 text-sm leading-6 text-amber-800 dark:text-amber-300">
+              La operación aplicará el saldo contractual completo, incluyendo el capital y el interés ya acordado. Si ocurre un error, no se aplicará ningún pago parcial.
+            </p>
+          </div>
+
+          {settlingLoan ? (
+            <dl className="surface-muted grid grid-cols-2 gap-4 p-4 text-sm sm:grid-cols-3">
+              <div className="col-span-2 sm:col-span-1">
+                <dt className="text-slate-500 dark:text-slate-400">Cliente</dt>
+                <dd className="mt-1 font-semibold text-slate-950 dark:text-white">{settlingLoan.cliente}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">Monto a pagar</dt>
+                <dd className="mt-1 font-semibold tabular-nums text-slate-950 dark:text-white">
+                  {money(settlingLoan.balance)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">Cuotas</dt>
+                <dd className="mt-1 font-semibold tabular-nums text-slate-950 dark:text-white">
+                  {settlingLoan.pendingCount} pendientes
+                </dd>
+              </div>
+            </dl>
+          ) : null}
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="field-label">Fecha del pago</span>
+              <input className="field-input" type="date" {...registerSettlement('fecha', { required: true })} />
+            </label>
+            <label className="block">
+              <span className="field-label">Método</span>
+              <select className="field-input" {...registerSettlement('metodo')}>
+                {PAYMENT_METHODS.map((method) => (
+                  <option key={method} value={method}>{method}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <label className="block">
+            <span className="field-label">Observación</span>
+            <textarea className="field-input min-h-24 resize-y" {...registerSettlement('observacion')} />
+          </label>
+
+          {settlementError ? (
+            <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200" role="alert">
+              {settlementError}
+            </p>
+          ) : null}
+
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button className="btn-secondary" disabled={isSettling} onClick={closeSettlement} type="button">
+              Cancelar
+            </button>
+            <button className="btn-primary" disabled={isSettling} type="submit">
+              {isSettling ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              Confirmar pago total
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        onClose={closeVoid}
+        open={Boolean(voidingPayment)}
+        title={`Anular pago · Cuota #${voidingPayment?.cuota_numero || ''}`}
+      >
+        <div className="grid gap-5">
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4 dark:border-red-500/20 dark:bg-red-500/10">
+            <p className="font-semibold text-red-800 dark:text-red-200">El pago dejará de afectar el saldo.</p>
+            <p className="mt-1 text-sm leading-6 text-red-700 dark:text-red-300">
+              El registro permanecerá en el historial como anulado y la cuota volverá a pendiente o parcial según sus otros abonos.
+            </p>
+          </div>
+
+          {voidingPayment ? (
+            <dl className="surface-muted grid grid-cols-2 gap-4 p-4 text-sm">
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">Cliente</dt>
+                <dd className="mt-1 font-semibold text-slate-950 dark:text-white">{voidingPayment.cliente}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500 dark:text-slate-400">Monto</dt>
+                <dd className="mt-1 font-semibold text-slate-950 dark:text-white">{money(voidingPayment.monto)}</dd>
+              </div>
+            </dl>
+          ) : null}
+
+          <label className="block">
+            <span className="field-label">Motivo de la anulación</span>
+            <textarea
+              className="field-input min-h-24 resize-y"
+              onChange={(event) => setVoidReason(event.target.value)}
+              placeholder="Ejemplo: pago registrado por error"
+              value={voidReason}
+            />
+            {voidReason.length > 0 && voidReason.trim().length < 5 ? (
+              <p className="field-error">Escribe al menos 5 caracteres.</p>
+            ) : null}
+          </label>
+
+          {actionError ? (
+            <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/20 dark:bg-red-500/10 dark:text-red-200" role="alert">
+              {actionError}
+            </p>
+          ) : null}
+
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button className="btn-secondary" disabled={voiding} onClick={closeVoid} type="button">Cancelar</button>
+            <button className="btn-danger min-h-11" disabled={voiding || voidReason.trim().length < 5} onClick={voidPayment} type="button">
+              {voiding ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+              Anular pago
+            </button>
+          </div>
+        </div>
+      </Modal>
     </section>
   )
 }

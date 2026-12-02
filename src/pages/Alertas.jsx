@@ -8,6 +8,7 @@ import { loadConfiguration } from '../lib/configuration'
 import { friendlyError, selectUserRows } from '../lib/db'
 import { formatDate, inputDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
+import { installmentBalance } from '../utils/paymentCalculator'
 import { openWhatsapp, overdueReminder, preventiveReminder } from '../utils/whatsapp'
 
 export default function Alertas() {
@@ -56,6 +57,7 @@ export default function Alertas() {
           ...cuota,
           cliente,
           dias: diff,
+          saldo: installmentBalance(cuota),
           visual: getInstallmentVisualState(cuota),
         }
       })
@@ -83,7 +85,7 @@ export default function Alertas() {
     },
     { header: 'Cuota', key: 'numero', render: (row) => `#${row.numero}` },
     { header: 'Vencimiento', key: 'fecha_vencimiento', render: (row) => formatDate(row.fecha_vencimiento) },
-    { header: 'Total', key: 'total', render: (row) => money(row.total) },
+    { header: 'Saldo', key: 'saldo', render: (row) => money(row.saldo) },
     { header: 'Estado', key: 'visual', render: (row) => <Badge value={row.visual} /> },
     {
       header: 'WhatsApp',
