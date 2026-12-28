@@ -67,3 +67,12 @@ test('una cuota reabierta tras anular su pago deja de contar como puntual y apar
   assert.equal(ranking[0].puntuales, 0)
   assert.equal(ranking[0].vencidas, 1)
 })
+
+test('una cuota antigua de valor cero no penaliza la puntualidad del cliente', () => {
+  const [row] = rankCustomersByPunctuality({
+    clients: [clients[0]], loans: [loans[0]], today: '2026-12-28',
+    installments: [{ prestamo_id: 'pa', total: 0, pagado: 0, fecha_vencimiento: '2026-12-01' }],
+  })
+  assert.equal(row.evaluadas, 0)
+  assert.equal(row.vencidas, 0)
+})

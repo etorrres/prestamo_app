@@ -80,14 +80,16 @@ export default function Cuotas() {
         return {
           ...cuota,
           cliente: client?.nombre || 'Sin cliente',
-          hasPayments: paidInstallmentIds.has(cuota.id),
+          hasPayments: paidInstallmentIds.has(cuota.id) || Number(cuota.pagado) > 0 ||
+            ['PAGADA', 'PARCIAL'].includes(cuota.estado) || loan?.estado === 'CERRADO',
+          closed: loan?.estado === 'CERRADO',
           saldo: installmentBalance(cuota),
           visual: getInstallmentVisualState(cuota),
         }
       })
       .filter((row) =>
         needle
-          ? [row.cliente, row.numero, row.estado, row.fecha_vencimiento].some((value) =>
+          ? [row.cliente, row.numero, row.estado, row.visual, row.fecha_vencimiento].some((value) =>
               String(value || '').toLocaleUpperCase('es-HN').includes(needle),
             )
           : true,
@@ -187,7 +189,7 @@ export default function Cuotas() {
           return (
             <span
               className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-slate-100 px-3 text-xs font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400"
-              title="Corrige o anula el pago desde Historial de pagos"
+              title={row.closed ? 'Contrato cerrado' : 'Corrige o anula el pago desde Historial de pagos'}
             >
               <LockKeyhole className="h-4 w-4" />
               Protegida

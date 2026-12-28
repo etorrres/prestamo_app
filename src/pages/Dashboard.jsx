@@ -6,7 +6,7 @@ import { friendlyError, selectUserRows } from '../lib/db'
 import { rankCustomersByPunctuality } from '../utils/customerRanking'
 import { inputDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
-import { installmentBalance } from '../utils/paymentCalculator'
+import { installmentBalance, recoveryPercentage } from '../utils/paymentCalculator'
 
 function ratingClass(rating) {
   if (rating === 'Excelente') return 'reputation-excellent'
@@ -70,19 +70,19 @@ export default function Dashboard() {
     let vencidas = 0
 
     for (const loan of prestamos) {
-      totalPrestado += Number(loan.monto || 0)
+      totalPrestado += Math.round(Number(loan.monto || 0) * 100)
     }
 
     for (const payment of pagos) {
       if ((payment.estado || 'APLICADO') === 'APLICADO') {
-        totalRecuperado += Number(payment.monto || 0)
+        totalRecuperado += Math.round(Number(payment.monto || 0) * 100)
       }
     }
 
     for (const installment of cuotas) {
       const balance = installmentBalance(installment)
       if (balance <= 0) continue
-      totalPendiente += balance
+      totalPendiente += Math.round(balance * 100)
       const visualState = getInstallmentVisualState(installment)
       if (installment.fecha_vencimiento === today) cobrosHoy += 1
       if (visualState === 'VENCIDA') vencidas += 1
@@ -93,9 +93,9 @@ export default function Dashboard() {
     return {
       activos,
       cobrosHoy,
-      totalPendiente,
-      totalPrestado,
-      totalRecuperado,
+      totalPendiente: totalPendiente / 100,
+      totalPrestado: totalPrestado / 100,
+      totalRecuperado: totalRecuperado / 100,
       vencidas,
     }
   }, [cuotas, pagos, prestamos, today])
@@ -105,8 +105,7 @@ export default function Dashboard() {
     [clientes, cuotas, prestamos, today],
   )
 
-  const portfolioTotal = stats.totalRecuperado + stats.totalPendiente
-  const recoveryRate = portfolioTotal ? Math.round((stats.totalRecuperado / portfolioTotal) * 100) : 0
+  const recoveryRate = recoveryPercentage(stats.totalRecuperado, stats.totalPendiente)
 
   return (
     <section className="page-shell">
@@ -138,7 +137,7 @@ export default function Dashboard() {
           <Loader2 className="mb-2 h-5 w-5 animate-spin" />
           Calculando cartera
         </div>
-      ) : (
+      ) : error ? null : (
         <>
           <div className="portfolio-hero">
             <div className="portfolio-hero-main">

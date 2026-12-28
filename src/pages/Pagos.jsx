@@ -8,11 +8,11 @@ import { useAuth } from '../context/useAuth'
 import { loadConfiguration } from '../lib/configuration'
 import { PAYMENT_METHODS } from '../lib/constants'
 import { friendlyError, selectUserRows } from '../lib/db'
-import { formatDate, inputDate, money } from '../utils/formatters'
+import { formatDate, formatPhone, inputDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
 import { installmentBalance, summarizeLoanInstallments } from '../utils/paymentCalculator'
 import { requiredMessage, validatePositiveMoney } from '../utils/validators'
-import { openWhatsapp, paymentReceiptMessage } from '../utils/whatsapp'
+import { buildPaymentReceipt, openWhatsapp, paymentReceiptMessage } from '../utils/whatsapp'
 
 const defaultValues = {
   cliente_id: '',
@@ -36,6 +36,29 @@ const settlementDefaultValues = {
   fecha: inputDate(),
   metodo: 'EFECTIVO',
   observacion: 'Liquidación anticipada',
+}
+
+function ReceiptButton({ receipt, acreedora, compact = false }) {
+  if (!receipt) return null
+  if (!receipt.phone) {
+    return <span className="text-xs text-slate-500 dark:text-slate-400">Revisa el teléfono en Clientes para enviar por WhatsApp.</span>
+  }
+
+  const label = receipt.liquidado && !compact ? 'Enviar liquidación por WhatsApp' : 'Enviar comprobante por WhatsApp'
+  const recipient = `${receipt.cliente.nombre} · ${formatPhone(receipt.phone)}`
+
+  return (
+    <button
+      aria-label={`${label} a ${recipient}`}
+      className={compact ? 'btn-secondary min-h-10 px-3 py-2 text-xs' : 'btn-primary'}
+      onClick={() => openWhatsapp(receipt.phone, paymentReceiptMessage({ ...receipt, acreedora }))}
+      title={`${label} a ${recipient}`}
+      type="button"
+    >
+      <MessageCircle className="h-4 w-4 shrink-0" />
+      {compact ? 'WhatsApp' : label}
+    </button>
+  )
 }
 
 export default function Pagos() {
@@ -182,8 +205,10 @@ export default function Pagos() {
       return {
         ...pago,
         cliente: client?.nombre || 'Sin cliente',
+        closed: loan?.estado === 'CERRADO',
         cuota_numero: installment?.numero || 'N/D',
         estado: pago.estado || 'APLICADO',
+        receipt: buildPaymentReceipt({ cliente: client, prestamo: loan, cuota: installment, pago }),
       }
     })
   }, [clientes, cuotas, pagos, prestamos])
@@ -208,10 +233,10 @@ export default function Pagos() {
         payment.cuota_id === correctingPayment.cuota_id &&
         payment.id !== correctingPayment.id &&
         (payment.estado || 'APLICADO') === 'APLICADO'
-      return isOtherApplied ? total + Number(payment.monto || 0) : total
+      return isOtherApplied ? total + Math.round(Number(payment.monto || 0) * 100) : total
     }, 0)
 
-    return Math.max(0, Number(installment.total || 0) - otherApplied)
+    return Math.max(0, Math.round(Number(installment.total || 0) * 100) - otherApplied) / 100
   }, [correctingPayment, cuotas, pagos])
 
   useEffect(() => {
@@ -271,9 +296,6 @@ export default function Pagos() {
       return
     }
 
-    const previousLoanInstallments = cuotas.filter((cuota) => cuota.prestamo_id === selected.prestamo_id)
-    const previousBalance = summarizeLoanInstallments(previousLoanInstallments).saldo
-
     const { data: result, error: paymentError } = await supabase
       .rpc('registrar_abono', {
         p_cuota_id: selected.id,
@@ -289,22 +311,13 @@ export default function Pagos() {
       return
     }
 
-    const receiptMessage = paymentReceiptMessage({
-      acreedora,
+    setReceipt(buildPaymentReceipt({
       cliente: client,
       cuota: selected,
-      fecha: values.fecha,
-      metodo: values.metodo,
-      monto: paymentAmount,
+      pago: values,
       prestamo: loan,
-      saldoAnterior: previousBalance,
-      saldoPendiente: result.prestamo_saldo,
-    })
-
-    setReceipt({
-      message: receiptMessage,
-      phone: client.telefono,
-    })
+      resultado: result,
+    }))
     reset(defaultValues)
     setPaymentModalOpen(false)
     setActiveHistoryTab('pagadas')
@@ -391,6 +404,7 @@ export default function Pagos() {
     }
 
     setCorrectingPayment(null)
+    setReceipt(null)
     setSuccess('Pago corregido. El registro original se conservó y los saldos fueron recalculados.')
     await load()
   }
@@ -433,6 +447,7 @@ export default function Pagos() {
 
     setVoiding(false)
     setVoidingPayment(null)
+    setReceipt(null)
     setVoidReason('')
     setActiveHistoryTab('anuladas')
     setSuccess('Pago anulado. El historial se conservó y los saldos fueron recalculados.')
@@ -446,7 +461,7 @@ export default function Pagos() {
     setSettlementError('')
     setPaymentModalOpen(false)
     setSettlingLoan(selectedLoanSummary)
-    resetSettlement(settlementDefaultValues)
+    resetSettlement({ ...settlementDefaultValues, fecha: inputDate() })
   }
 
   function closeSettlement() {
@@ -473,6 +488,12 @@ export default function Pagos() {
       return
     }
 
+    setReceipt(buildPaymentReceipt({
+      cliente: clientes.find((client) => client.id === settlingLoan.cliente_id),
+      prestamo: settlingLoan,
+      pago: values,
+      resultado: result,
+    }))
     setSettlingLoan(null)
     reset(defaultValues)
     setSuccess(
@@ -547,26 +568,31 @@ export default function Pagos() {
       render: (row) =>
         row.estado === 'APLICADO' ? (
           <div className="flex flex-wrap gap-2">
-            <button
-              aria-label={`Corregir pago de ${row.cliente}`}
-              className="btn-secondary min-h-10 px-3 py-2 text-xs hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 dark:hover:border-emerald-500/30 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-300"
-              onClick={() => openCorrection(row)}
-              title="Corregir pago"
-              type="button"
-            >
-              <Edit3 className="h-4 w-4" />
-              Corregir
-            </button>
-            <button
-              aria-label={`Anular pago de ${row.cliente}`}
-              className="btn-secondary min-h-10 px-3 py-2 text-xs text-red-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 dark:text-red-300 dark:hover:border-red-500/30 dark:hover:bg-red-500/10 dark:hover:text-red-200"
-              onClick={() => openVoid(row)}
-              title="Anular pago"
-              type="button"
-            >
-              <RotateCcw className="h-4 w-4" />
-              Anular
-            </button>
+            <ReceiptButton acreedora={acreedora} compact receipt={row.receipt} />
+            {row.closed ? <span className="self-center text-xs">Contrato cerrado</span> : (
+              <>
+                <button
+                  aria-label={`Corregir pago de ${row.cliente}`}
+                  className="btn-secondary min-h-10 px-3 py-2 text-xs hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 dark:hover:border-emerald-500/30 dark:hover:bg-emerald-500/10 dark:hover:text-emerald-300"
+                  onClick={() => openCorrection(row)}
+                  title="Corregir pago"
+                  type="button"
+                >
+                  <Edit3 className="h-4 w-4" />
+                  Corregir
+                </button>
+                <button
+                  aria-label={`Anular pago de ${row.cliente}`}
+                  className="btn-secondary min-h-10 px-3 py-2 text-xs text-red-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 dark:text-red-300 dark:hover:border-red-500/30 dark:hover:bg-red-500/10 dark:hover:text-red-200"
+                  onClick={() => openVoid(row)}
+                  title="Anular pago"
+                  type="button"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  Anular
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">Histórico</span>
@@ -602,20 +628,15 @@ export default function Pagos() {
       {receipt ? (
         <div className="surface flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <p className="text-sm font-semibold text-slate-950 dark:text-white">Comprobante listo para WhatsApp</p>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Se generó un mensaje en texto plano para el cliente.
+            <p className="text-sm font-semibold text-slate-950 dark:text-white">
+              {receipt.liquidado ? 'Liquidación' : 'Comprobante'} de {receipt.cliente.nombre}
+              {receipt.phone && ` · ${formatPhone(receipt.phone)}`}
+            </p>
+            <p className="mt-1 text-sm tabular-nums text-slate-500 dark:text-slate-400">
+              Pago de {money(receipt.monto)} · Saldo del préstamo {money(receipt.saldoPendiente)}
             </p>
           </div>
-          <button
-            className="btn-primary"
-            disabled={!receipt.phone}
-            onClick={() => openWhatsapp(receipt.phone, receipt.message)}
-            type="button"
-          >
-            <MessageCircle className="h-4 w-4" />
-            Enviar comprobante por WhatsApp
-          </button>
+          <ReceiptButton acreedora={acreedora} receipt={receipt} />
         </div>
       ) : null}
 

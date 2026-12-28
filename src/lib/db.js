@@ -8,6 +8,11 @@ export function friendlyError(error) {
     'El abono no puede superar el saldo de la cuota.',
     'El pago corregido no puede superar el saldo disponible de la cuota.',
     'Los pagos aplicados superan el total de la cuota.',
+    'Contrato no encontrado.',
+    'Solo se permiten cambios en borradores sin historial de pagos.',
+    'Revisa los datos del contrato.',
+    'Las cuotas no coinciden con el contrato.',
+    'El total de la cuota debe ser mayor que cero.',
     'Cuota no encontrada.',
     'Pago no encontrado.',
     'El pago ya fue revertido.',
@@ -53,9 +58,22 @@ export async function selectUserRows(supabase, table, userId, options = {}) {
   const { ascending = false, order = 'fecha_creacion', select = '*' } = options
   if (!supabase || !userId) return { data: [], error: null }
 
-  let query = supabase.from(table).select(select).eq('user_id', userId)
-  if (order) query = query.order(order, { ascending })
-  return query
+  // El servidor puede limitar la respuesta incluso si se pide una página mayor.
+  const rows = []
+  let total
+  do {
+    let query = supabase.from(table).select(select, rows.length ? {} : { count: 'exact' }).eq('user_id', userId)
+    if (order) query = query.order(order, { ascending })
+    if (order !== 'id') query = query.order('id', { ascending: true })
+    const { data, error, count } = await query.range(rows.length, rows.length + 999)
+    if (error) return { data: null, error }
+    total ??= count
+    if (!data?.length && rows.length < total) {
+      return { data: null, error: new Error('Consulta incompleta') }
+    }
+    rows.push(...(data ?? []))
+  } while (rows.length < total)
+  return { data: rows, error: null }
 }
 
 export async function insertUserRow(supabase, table, userId, payload) {

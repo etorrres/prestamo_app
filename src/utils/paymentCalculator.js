@@ -8,6 +8,14 @@ function fromCents(value) {
   return Number((value / 100).toFixed(2))
 }
 
+export function recoveryPercentage(recovered, remaining) {
+  const paid = toCents(recovered)
+  const balance = toCents(remaining)
+  if (!paid) return 0
+  if (!balance) return 100
+  return Math.min(99.99, Math.round((paid * 10000) / (paid + balance)) / 100)
+}
+
 export function installmentBalance(installment) {
   return fromCents(Math.max(0, toCents(installment?.total) - toCents(installment?.pagado)))
 }

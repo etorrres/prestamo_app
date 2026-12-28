@@ -145,6 +145,24 @@ create policy pagos_insercion_por_usuario on pagos
   for insert to authenticated
   with check (auth.uid() = user_id);
 
+-- Evita que un cliente antiguo elimine el historial mediante las cascadas del préstamo.
+drop policy if exists proteger_historial_prestamo on prestamos;
+create policy proteger_historial_prestamo on prestamos as restrictive for delete to authenticated
+  using (
+    coalesce(estado, 'ACTIVO') = 'ACTIVO' and coalesce(estado_documental, 'BORRADOR') = 'BORRADOR'
+    and not exists (select 1 from public.pagos p where p.prestamo_id = prestamos.id)
+    and not exists (select 1 from public.cuotas c where c.prestamo_id = prestamos.id
+      and (c.pagado > 0 or c.estado in ('PAGADA', 'PARCIAL')))
+  );
+
+drop policy if exists proteger_cuota_pagada on cuotas;
+create policy proteger_cuota_pagada on cuotas as restrictive for delete to authenticated
+  using (
+    coalesce(pagado, 0) = 0 and coalesce(estado, 'PENDIENTE') not in ('PAGADA','PARCIAL')
+    and not exists (select 1 from public.pagos p where p.cuota_id = cuotas.id and p.estado = 'APLICADO')
+    and not exists (select 1 from public.prestamos pr where pr.id = cuotas.prestamo_id and pr.estado = 'CERRADO')
+  );
+
 drop policy if exists configuracion_por_usuario on configuracion;
 create policy configuracion_por_usuario on configuracion
   for all to authenticated
@@ -170,6 +188,121 @@ create policy documentos_por_usuario on storage.objects
   for all to authenticated
   using (bucket_id = 'documentos' and auth.uid()::text = (storage.foldername(name))[1])
   with check (bucket_id = 'documentos' and auth.uid()::text = (storage.foldername(name))[1]);
+
+-- Serializa los cambios de un contrato antes de bloquear sus cuotas o pagos.
+create or replace function public.bloquear_prestamo_abierto(p_id uuid)
+returns void language plpgsql security invoker set search_path = public, pg_temp
+as $$
+declare
+  v_estado text;
+begin
+  select estado into v_estado from public.prestamos
+  where id = p_id and user_id = auth.uid() for update;
+  if not found then raise exception 'Contrato no encontrado.'; end if;
+  if v_estado = 'CERRADO' then raise exception 'El contrato ya está cerrado.'; end if;
+end;
+$$;
+
+create or replace function public.validar_borrador(p_id uuid)
+returns void language plpgsql security invoker set search_path = public, pg_temp
+as $$
+begin
+  perform public.bloquear_prestamo_abierto(p_id);
+  if not exists (
+    select 1 from public.prestamos where id = p_id and user_id = auth.uid()
+      and coalesce(estado_documental, 'BORRADOR') = 'BORRADOR' and coalesce(estado, 'ACTIVO') = 'ACTIVO'
+  ) or exists (
+    select 1 from public.pagos where prestamo_id = p_id and user_id = auth.uid()
+  ) or exists (
+    select 1 from public.cuotas where prestamo_id = p_id and user_id = auth.uid()
+      and (pagado > 0 or estado in ('PAGADA', 'PARCIAL'))
+  ) then
+    raise exception 'Solo se permiten cambios en borradores sin historial de pagos.';
+  end if;
+end;
+$$;
+
+create or replace function public.eliminar_prestamo_borrador(p_prestamo_id uuid)
+returns void language plpgsql security invoker set search_path = public, pg_temp
+as $$
+begin
+  perform public.validar_borrador(p_prestamo_id);
+  delete from public.cuotas where prestamo_id = p_prestamo_id and user_id = auth.uid();
+  delete from public.prestamos where id = p_prestamo_id and user_id = auth.uid();
+  if not found then raise exception 'Contrato no encontrado.'; end if;
+end;
+$$;
+
+-- El contrato y su calendario se guardan juntos. Una cuota inválida revierte toda la operación.
+create or replace function public.guardar_prestamo(p_prestamo_id uuid, p_datos jsonb, p_cuotas jsonb)
+returns uuid language plpgsql security invoker set search_path = public, pg_temp
+as $$
+declare
+  v public.prestamos%rowtype;
+  v_id uuid := p_prestamo_id;
+  v_cantidad integer;
+  v_capital numeric;
+  v_interes numeric;
+begin
+  v := jsonb_populate_record(null::public.prestamos, p_datos);
+  if v.monto is null or v.monto <= 0 or v.interes_porcentaje is null or v.interes_porcentaje < 0
+    or v.plazo_meses is null or v.plazo_meses < 1 or v.frecuencia is null or v.frecuencia not in ('MENSUAL','QUINCENAL')
+    or v.fecha_contrato is null or v.fecha_inicio_pago is null or coalesce(v.mora_periodo,0) < 0
+    or not exists (select 1 from public.clientes where id = v.cliente_id and user_id = auth.uid())
+    or (v.aval_id is not null and not exists (select 1 from public.avales where id = v.aval_id and user_id = auth.uid()))
+  then raise exception 'Revisa los datos del contrato.'; end if;
+
+  v.interes_total := round(v.monto * v.interes_porcentaje / 100, 2);
+  v.total_pagar := v.monto + v.interes_total;
+  v_cantidad := v.plazo_meses * case when v.frecuencia = 'QUINCENAL' then 2 else 1 end;
+
+  if v_id is null then
+    insert into public.prestamos (
+      user_id, cliente_id, aval_id, estado, estado_documental, fecha_inicio, fecha_contrato, fecha_inicio_pago,
+      frecuencia, frecuencia_pago, interes_porcentaje, interes_total, monto, mora_periodo, plazo_meses,
+      saldo, total_pagar, fecha_creacion, fecha_actualizacion
+    ) values (
+      auth.uid(), v.cliente_id, v.aval_id, 'ACTIVO', 'BORRADOR', v.fecha_contrato, v.fecha_contrato, v.fecha_inicio_pago,
+      v.frecuencia, v.frecuencia, v.interes_porcentaje, v.interes_total, v.monto, coalesce(v.mora_periodo, 0), v.plazo_meses,
+      v.total_pagar, v.total_pagar, now(), now()
+    ) returning id into v_id;
+  else
+    perform public.validar_borrador(v_id);
+    update public.prestamos set
+      cliente_id = v.cliente_id, aval_id = v.aval_id, fecha_inicio = v.fecha_contrato,
+      fecha_contrato = v.fecha_contrato, fecha_inicio_pago = v.fecha_inicio_pago,
+      frecuencia = v.frecuencia, frecuencia_pago = v.frecuencia,
+      interes_porcentaje = v.interes_porcentaje, interes_total = v.interes_total,
+      monto = v.monto, mora_periodo = coalesce(v.mora_periodo, 0), plazo_meses = v.plazo_meses,
+      saldo = v.total_pagar, total_pagar = v.total_pagar, fecha_actualizacion = now()
+    where id = v_id and user_id = auth.uid();
+    if not found then raise exception 'Contrato no encontrado.'; end if;
+    delete from public.cuotas where prestamo_id = v_id and user_id = auth.uid();
+  end if;
+
+  insert into public.cuotas (
+    user_id, prestamo_id, numero, fecha_vencimiento, capital, interes, total, pagado, estado, fecha_creacion, fecha_actualizacion
+  )
+  select auth.uid(), v_id, n, (c->>'fecha_vencimiento')::date, (c->>'capital')::numeric,
+    (c->>'interes')::numeric, (c->>'total')::numeric, 0, 'PENDIENTE', now(), now()
+  from jsonb_array_elements(p_cuotas) with ordinality as calendario(c,n);
+
+  select sum(capital), sum(interes) into v_capital, v_interes
+  from public.cuotas where prestamo_id = v_id and user_id = auth.uid()
+  having count(*) = v_cantidad and bool_and(coalesce(
+    fecha_vencimiento is not null and capital >= 0 and interes >= 0 and total > 0 and total = capital + interes, false
+  ));
+  if not found or v_capital <> v.monto or v_interes <> v.interes_total then
+    raise exception 'Las cuotas no coinciden con el contrato.';
+  end if;
+  return v_id;
+end;
+$$;
+
+revoke all on function public.bloquear_prestamo_abierto(uuid), public.validar_borrador(uuid),
+  public.eliminar_prestamo_borrador(uuid), public.guardar_prestamo(uuid,jsonb,jsonb) from public, anon;
+grant execute on function public.bloquear_prestamo_abierto(uuid), public.validar_borrador(uuid),
+  public.eliminar_prestamo_borrador(uuid), public.guardar_prestamo(uuid,jsonb,jsonb) to authenticated;
 
 -- Recalcula el contrato desde sus cuotas. Todas las sumas usan numeric(14,2).
 create or replace function public.recalcular_prestamo_finanzas(p_prestamo_id uuid)
@@ -207,8 +340,11 @@ begin
   from public.cuotas
   where prestamo_id = p_prestamo_id and user_id = auth.uid();
 
+  if v_estado_actual = 'CERRADO' then
+    if v_saldo <> 0 then raise exception 'El contrato ya está cerrado.'; end if;
+    return;
+  end if;
   v_estado_siguiente := case
-    when v_estado_actual = 'CERRADO' and v_saldo = 0 then 'CERRADO'
     when v_cantidad > 0 and v_saldo = 0 then 'PAGADO'
     else 'ACTIVO'
   end;
@@ -307,6 +443,9 @@ declare
   v_prestamo_saldo numeric(14,2);
   v_prestamo_estado text;
 begin
+  perform public.bloquear_prestamo_abierto(prestamo_id) from public.cuotas
+  where id = p_cuota_id and user_id = auth.uid();
+
   v_monto := round(coalesce(p_monto, 0), 2);
   if v_monto <= 0 then
     raise exception 'El abono debe ser mayor que cero.';
@@ -420,7 +559,10 @@ begin
     set
       pagado = round(coalesce(total, 0), 2),
       estado = 'PAGADA',
-      fecha_pago = coalesce(p_fecha, current_date),
+      fecha_pago = (
+        select max(fecha) from public.pagos
+        where cuota_id = v_cuota.id and user_id = auth.uid() and estado = 'APLICADO'
+      ),
       fecha_actualizacion = now()
     where id = v_cuota.id and user_id = auth.uid();
 
@@ -467,13 +609,16 @@ declare
   v_cuota public.cuotas%rowtype;
   v_total numeric(14,2);
 begin
+  perform public.bloquear_prestamo_abierto(prestamo_id) from public.cuotas
+  where id = p_cuota_id and user_id = auth.uid();
+
   select * into v_cuota
   from public.cuotas
   where id = p_cuota_id and user_id = auth.uid()
   for update;
 
   if not found then raise exception 'Cuota no encontrada.'; end if;
-  if exists (
+  if coalesce(v_cuota.pagado, 0) > 0 or coalesce(v_cuota.estado, 'PENDIENTE') in ('PAGADA','PARCIAL') or exists (
     select 1 from public.pagos
     where cuota_id = p_cuota_id and user_id = auth.uid() and estado = 'APLICADO'
   ) then
@@ -485,7 +630,7 @@ begin
     raise exception 'Capital e interés no pueden ser negativos.';
   end if;
 
-  v_total := round(coalesce(p_capital, 0) + coalesce(p_interes, 0), 2);
+  v_total := round(coalesce(p_capital, 0), 2) + round(coalesce(p_interes, 0), 2);
   if v_total <= 0 then raise exception 'El total de la cuota debe ser mayor que cero.'; end if;
   if exists (
     select 1 from public.cuotas
@@ -524,13 +669,16 @@ declare
   v_cuota public.cuotas%rowtype;
   v_cantidad integer;
 begin
+  perform public.bloquear_prestamo_abierto(prestamo_id) from public.cuotas
+  where id = p_cuota_id and user_id = auth.uid();
+
   select * into v_cuota
   from public.cuotas
   where id = p_cuota_id and user_id = auth.uid()
   for update;
 
   if not found then raise exception 'Cuota no encontrada.'; end if;
-  if exists (
+  if coalesce(v_cuota.pagado, 0) > 0 or coalesce(v_cuota.estado, 'PENDIENTE') in ('PAGADA','PARCIAL') or exists (
     select 1 from public.pagos
     where cuota_id = p_cuota_id and user_id = auth.uid() and estado = 'APLICADO'
   ) then
@@ -544,6 +692,7 @@ begin
 
   delete from public.cuotas
   where id = p_cuota_id and user_id = auth.uid();
+  if not found then raise exception 'Cuota no encontrada.'; end if;
 
   with ordenadas as (
     select id, row_number() over (order by fecha_vencimiento, numero, id)::integer as nuevo_numero
@@ -573,6 +722,9 @@ declare
   v_pago public.pagos%rowtype;
   v_motivo text;
 begin
+  perform public.bloquear_prestamo_abierto(prestamo_id) from public.pagos
+  where id = p_pago_id and user_id = auth.uid();
+
   v_motivo := nullif(trim(p_motivo), '');
   if v_motivo is null or char_length(v_motivo) < 5 then
     raise exception 'Indica un motivo de anulación de al menos 5 caracteres.';
@@ -622,6 +774,9 @@ declare
   v_disponible numeric(14,2);
   v_motivo text;
 begin
+  perform public.bloquear_prestamo_abierto(prestamo_id) from public.pagos
+  where id = p_pago_id and user_id = auth.uid();
+
   v_monto := round(coalesce(p_monto, 0), 2);
   v_motivo := nullif(trim(p_motivo), '');
   if v_monto <= 0 then raise exception 'El abono debe ser mayor que cero.'; end if;

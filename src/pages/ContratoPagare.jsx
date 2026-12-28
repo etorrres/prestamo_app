@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Loader2, PenLine, Printer } from 'lucide-react'
+import { contractSchedule } from '../utils/contractSchedule'
 import Badge from '../components/Badge'
 import SignaturePad from '../components/SignaturePad'
 import { useAuth } from '../context/useAuth'
@@ -12,6 +13,7 @@ import {
   formatDate,
   formatIdentity,
   formatPhone,
+  getContractNumber,
   lempiras,
   number,
   safeText,
@@ -65,26 +67,10 @@ export default function ContratoPagare() {
   }, [avales, clientes, cuotas, prestamos, selectedId])
 
   const documentData = useMemo(() => {
-    const firstInstallment = selected.cuotas[0]
-    const totals = selected.cuotas.reduce(
-      (acc, cuota) => ({
-        capital: acc.capital + Number(cuota.capital || 0),
-        interes: acc.interes + Number(cuota.interes || 0),
-        total: acc.total + Number(cuota.total || 0),
-      }),
-      { capital: 0, interes: 0, total: 0 },
-    )
+    const schedule = contractSchedule(selected.loan, selected.cuotas)
     const signedAt = dateParts(selected.loan?.fecha_contrato || selected.loan?.fecha_inicio || new Date())
-    const frecuenciaTexto = selected.loan?.frecuencia === 'QUINCENAL' ? 'quincenales' : 'mensuales'
-
-    return {
-      firstInstallment,
-      frecuenciaTexto,
-      signedAt,
-      totals,
-      valorCuota: firstInstallment?.total || 0,
-    }
-  }, [selected.cuotas, selected.loan?.fecha_contrato, selected.loan?.fecha_inicio, selected.loan?.frecuencia])
+    return { ...schedule, signedAt }
+  }, [selected])
 
   const isSigned = selected.loan?.estado_documental === 'FIRMADO'
   const contractNumber = getContractNumber(selected.loan)
@@ -209,7 +195,7 @@ export default function ContratoPagare() {
             Contrato privado y pagare integrados en una sola exportacion desde el prestamo seleccionado.
           </p>
         </div>
-        <button className="btn-primary" disabled={!selected.loan} onClick={handlePrint} type="button">
+        <button className="btn-primary" disabled={!documentData.consistent} onClick={handlePrint} type="button">
           <Printer className="h-4 w-4" />
           Exportar contrato y pagare
         </button>
@@ -242,7 +228,7 @@ export default function ContratoPagare() {
               {DOCUMENT_STATUSES.filter((status) => status !== 'FIRMADO').map((status) => (
                 <button
                   className="btn-secondary"
-                  disabled={isSigned}
+                  disabled={isSigned || (status === 'APROBADO' && !documentData.consistent)}
                   key={status}
                   onClick={() => updateDocumentStatus(status)}
                   type="button"
@@ -250,7 +236,7 @@ export default function ContratoPagare() {
                   {status}
                 </button>
               ))}
-              <button className="btn-primary" disabled={isSigned} onClick={markSigned} type="button">
+              <button className="btn-primary" disabled={isSigned || !documentData.consistent} onClick={markSigned} type="button">
                 <PenLine className="h-4 w-4" />
                 Marcar firmado
               </button>
@@ -286,6 +272,10 @@ export default function ContratoPagare() {
 
       {!selected.loan ? (
         <div className="surface p-8 text-center text-sm text-slate-500">No hay contratos para generar documentos.</div>
+      ) : !documentData.consistent ? (
+        <p className="surface p-4 text-sm" role="alert">
+          Faltan cuotas o los importes del calendario no coinciden con el contrato. Revisa las cuotas antes de imprimir.
+        </p>
       ) : (
         <div className="print-area space-y-8">
           <article className="legal-document legal-page">
@@ -317,25 +307,25 @@ export default function ContratoPagare() {
               </Clause>
 
               <Clause title="Segunda: plazo">
-                El plazo del presente prestamo sera de <strong>{selected.loan.plazo_meses} meses</strong>, contados a
-                partir de la fecha de firma de este contrato.
+                {documentData.matchesTerm ? (
+                  <>El plazo del préstamo es de <strong>{selected.loan.plazo_meses} {Number(selected.loan.plazo_meses) === 1 ? 'mes' : 'meses'}</strong> desde la firma del contrato.</>
+                ) : (
+                  <>El último vencimiento del calendario vigente es el <strong>{formatDate(documentData.lastDue)}</strong>.</>
+                )}
               </Clause>
 
               <Clause title="Tercera: interes">
-                Las partes acuerdan un interes fijo de{' '}
-                <strong>{number(selected.loan.interes_porcentaje)}%</strong> sobre el capital prestado, calculado de la
-                siguiente manera:
+                {documentData.matchesRate ? (
+                  <>El interés fijo es del <strong>{number(selected.loan.interes_porcentaje)}%</strong> sobre el capital prestado.</>
+                ) : (
+                  <>El interés total según la tabla de amortización es de <strong>{lempiras(documentData.totals.interes)}</strong>.</>
+                )}
               </Clause>
 
               <FinancialSummary loan={selected.loan} />
 
               <Clause title="Cuarta: forma de pago">
-                EL DEUDOR se compromete a cancelar la deuda mediante{' '}
-                <strong>
-                  {selected.cuotas.length} cuotas {documentData.frecuenciaTexto}
-                </strong>{' '}
-                consecutivas de <strong>{lempiras(documentData.valorCuota)}</strong> cada una, iniciando el dia{' '}
-                <strong>{formatDate(documentData.firstInstallment?.fecha_vencimiento)}</strong>. Los pagos deberan
+                EL DEUDOR se compromete a cancelar la deuda mediante <PaymentTerms schedule={documentData} />. Los pagos deberan
                 realizarse mediante efectivo, deposito o transferencia bancaria a la cuenta indicada por LA ACREEDORA.
               </Clause>
 
@@ -419,12 +409,7 @@ export default function ContratoPagare() {
               </p>
 
               <Clause title="Forma de pago">
-                El pago se realizara mediante{' '}
-                <strong>
-                  {selected.cuotas.length} cuotas {documentData.frecuenciaTexto}
-                </strong>{' '}
-                de <strong>{lempiras(documentData.valorCuota)}</strong> cada una, iniciando el dia{' '}
-                <strong>{formatDate(documentData.firstInstallment?.fecha_vencimiento)}</strong>.
+                El pago se realizará mediante <PaymentTerms schedule={documentData} />.
               </Clause>
 
               <Clause title="Clausula de vencimiento anticipado">
@@ -512,13 +497,6 @@ function isMissingSignatureHeightColumn(error) {
   return message.includes('firma_acreedora_alto')
 }
 
-function getContractNumber(loan) {
-  if (!loan) return ''
-  const explicitNumber = String(loan.numero_contrato || loan.numero || loan.codigo || loan.correlativo || '').trim()
-  if (explicitNumber) return explicitNumber.toLocaleUpperCase('es-HN')
-  return String(loan.id || '').slice(0, 8).toLocaleUpperCase('es-HN')
-}
-
 function sanitizeExportPart(value, fallback) {
   const sanitized = safeText(value, fallback)
     .normalize('NFD')
@@ -552,6 +530,15 @@ function Clause({ children, title }) {
       <h3 className="legal-clause-title">{title}</h3>
       <p>{children}</p>
     </section>
+  )
+}
+
+function PaymentTerms({ schedule }) {
+  return (
+    <>
+      <strong>{schedule.amountText}</strong>, con frecuencia {schedule.frequency} y primer vencimiento
+      el <strong>{formatDate(schedule.firstDue)}</strong>
+    </>
   )
 }
 

@@ -9,7 +9,7 @@ function currencyFromCents(value) {
 }
 
 function distributeCents(totalCents, count, preferWhole = true) {
-  if (preferWhole && totalCents % 100 === 0) {
+  if (preferWhole && totalCents % 100 === 0 && totalCents >= count * 100) {
     const totalWhole = totalCents / 100
     const baseWhole = Math.floor(totalWhole / count)
     const remainingWhole = totalWhole % count
@@ -56,39 +56,19 @@ function addMonths(date, amount) {
   return next
 }
 
-function firstFortnightDate(date) {
+function fortnightDate(date, index) {
   const next = new Date(date)
-  const day = next.getDate()
-
-  if (day <= 1) {
-    next.setDate(1)
-    return next
-  }
-
-  if (day <= 16) {
-    next.setDate(16)
-    return next
-  }
-
-  next.setMonth(next.getMonth() + 1)
-  next.setDate(1)
+  const day = date.getDate()
+  const halfMonth = (day === 1 ? 0 : day <= 16 ? 1 : 2) + index
+  // Cambiar mes y día juntos evita que el 31 de enero desborde febrero.
+  next.setMonth(date.getMonth() + Math.floor(halfMonth / 2), halfMonth % 2 ? 16 : 1)
   return next
 }
 
-function addFortnights(date, amount) {
-  const next = new Date(date)
-  const cycles = Math.max(0, amount)
-
-  for (let index = 0; index < cycles; index += 1) {
-    if (next.getDate() === 1) {
-      next.setDate(16)
-    } else {
-      next.setMonth(next.getMonth() + 1)
-      next.setDate(1)
-    }
-  }
-
-  return next
+export function loanInterest(monto, rate) {
+  // Porcentaje en centésimas. Redondear una sola vez como numeric de PostgreSQL.
+  const product = BigInt(cents(monto)) * BigInt(cents(rate))
+  return Number((product + 5000n) / 10000n) / 100
 }
 
 export function calculateLoan({
@@ -99,21 +79,32 @@ export function calculateLoan({
   monto,
   plazoMeses,
 }) {
+  const months = Number(plazoMeses)
+  const fortnightly = frecuencia === 'QUINCENAL'
+  const count = months * (fortnightly ? 2 : 1)
+  const start = new Date(`${fechaInicioPago || fechaInicio || inputDate()}T00:00:00`)
+  const dueDateAt = (index) => fortnightly ? fortnightDate(start, index) : addMonths(start, index)
+  const invalid = (error) => ({ error, cuotas: [], cantidadCuotas: 0 })
+  if (!Number.isInteger(months) || months < 1) return invalid('El plazo debe ser un número entero de meses.')
+  const lastYear = dueDateAt(count - 1).getFullYear()
+  if (!Number.isFinite(lastYear) || lastYear > 9999) return invalid('El plazo supera las fechas admitidas.')
   const principalCents = cents(monto)
-  const interestCents = Math.round((principalCents * (Number(interesPorcentaje) || 0)) / 100)
+  if (!Number.isSafeInteger(principalCents) || principalCents < 1) return invalid('El capital debe ser positivo.')
+  if (!Number.isSafeInteger(cents(interesPorcentaje)) || Number(interesPorcentaje) < 0) {
+    return invalid('El interés debe ser un porcentaje válido no negativo.')
+  }
+  const interestCents = cents(loanInterest(monto, interesPorcentaje))
   const totalCents = principalCents + interestCents
-  const installmentsCount = frecuencia === 'QUINCENAL' ? Number(plazoMeses) * 2 : Number(plazoMeses)
-  const count = Math.max(1, installmentsCount || 1)
+  if (totalCents >= 1e14) return invalid('El total supera el monto admitido.')
+  if (totalCents < count) return invalid('El monto no alcanza para asignar un centavo a cada cuota.')
   const totalParts = distributeCents(totalCents, count)
   const interestParts = distributeWithinLimits(interestCents, totalParts)
-  const rawStart = new Date(`${fechaInicioPago || fechaInicio || inputDate()}T00:00:00`)
-  const start = frecuencia === 'QUINCENAL' ? firstFortnightDate(rawStart) : rawStart
 
   const cuotas = Array.from({ length: count }, (_, index) => {
     const totalPartCents = totalParts[index]
     const interestPartCents = interestParts[index]
     const capitalCents = totalPartCents - interestPartCents
-    const dueDate = frecuencia === 'QUINCENAL' ? addFortnights(start, index) : addMonths(start, index)
+    const dueDate = dueDateAt(index)
 
     return {
       capital: currencyFromCents(capitalCents),
@@ -136,7 +127,7 @@ export function calculateLoan({
 
 export function loanStatusFromInstallments(cuotas = []) {
   if (!cuotas.length) return 'ACTIVO'
-  return cuotas.every((cuota) => cuota.estado === 'PAGADA') ? 'CANCELADO' : 'ACTIVO'
+  return cuotas.every((cuota) => cuota.estado === 'PAGADA') ? 'PAGADO' : 'ACTIVO'
 }
 
 export function getInstallmentVisualState(cuota) {

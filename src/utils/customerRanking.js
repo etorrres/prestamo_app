@@ -35,10 +35,10 @@ export function rankCustomersByPunctuality({ clients = [], installments = [], lo
     const clientId = loanOwners.get(installment.prestamo_id)
     const summary = summaries.get(clientId)
     const dueDate = String(installment.fecha_vencimiento || '').slice(0, 10)
-    if (!summary || !dueDate) continue
+    if (!summary || !dueDate || !(Number(installment.total) > 0)) continue
 
     const paymentDate = String(installment.fecha_pago || '').slice(0, 10)
-    const isPaid = installmentBalance(installment) === 0 && Number(installment.total || 0) > 0
+    const isPaid = installmentBalance(installment) === 0
     const isOverdue = !isPaid && dueDate < today
     const hasVerifiablePayment = isPaid && Boolean(paymentDate)
 

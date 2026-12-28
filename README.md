@@ -104,6 +104,8 @@ Funciones financieras incluidas:
 
 | Función | Propósito |
 | --- | --- |
+| `guardar_prestamo` | Guarda el préstamo y las cuotas en una transacción y valida los importes contra el interés pactado. |
+| `eliminar_prestamo_borrador` | Elimina un borrador activo sin historial de pagos junto con sus cuotas. |
 | `recalcular_prestamo_finanzas` | Recalcula capital, interés, total, saldo y estado desde las cuotas. |
 | `recalcular_cuota_desde_pagos` | Reconstruye el total pagado usando únicamente movimientos aplicados. |
 | `registrar_abono` | Registra un abono parcial o total y actualiza cuota y préstamo en una sola operación. |
@@ -114,11 +116,13 @@ Funciones financieras incluidas:
 | `eliminar_cuota` | Elimina una cuota válida, renumera el calendario y recalcula el préstamo. |
 | `cerrar_prestamo_pagado` | Cambia a `CERRADO` un contrato cuyo saldo recalculado sea cero. |
 
-Después de actualizar `migrations.sql`, ejecútalo nuevamente en el SQL Editor. Al final se solicita a PostgREST recargar el esquema para que las funciones RPC queden disponibles.
+**Antes de desplegar el frontend**, ejecuta la versión actualizada de `migrations.sql` en el SQL Editor. La creación y edición de préstamos requieren `guardar_prestamo`. La migración conserva las fechas e importes de los calendarios existentes. Al final se solicita a PostgREST recargar el esquema para que las funciones RPC queden disponibles.
 
 ## Reglas financieras
 
-- Los cálculos monetarios se redondean y verifican en centavos.
+- El interés se calcula sobre el capital en centavos con dos decimales de porcentaje y se redondea al centavo más cercano. Medio centavo se redondea hacia arriba.
+- Las cuotas quincenales vencen los días 1 y 16. Cada cuota debe sumar al menos un centavo.
+- El contrato y el pagaré detallan los importes del calendario agrupando cuotas consecutivas del mismo valor. Si se ajustan las cuotas, los documentos muestran el importe de interés vigente y el último vencimiento cuando ya no corresponden la tasa o el plazo originales.
 - Un abono debe ser mayor que cero y no puede superar el saldo de la cuota.
 - Un abono exacto cambia la cuota a `PAGADA`; uno menor la cambia a `PARCIAL`.
 - Un pago corregido conserva el movimiento original como `CORREGIDO` y crea un reemplazo `APLICADO`.
@@ -127,7 +131,8 @@ Después de actualizar `migrations.sql`, ejecútalo nuevamente en el SQL Editor.
 - Las cuotas con pagos `APLICADO` no pueden corregirse ni eliminarse. Primero debe corregirse o anularse el pago asociado.
 - Un préstamo queda `PAGADO` cuando todas sus cuotas tienen saldo cero.
 - La baja administrativa cambia el préstamo de `PAGADO` a `CERRADO` sin eliminar pagos, cuotas ni documentos.
-- Un contrato con saldo pendiente no puede cerrarse.
+- Un contrato con saldo pendiente no puede cerrarse. Después del cierre se puede consultar el historial y reenviar comprobantes, pero ya no se permiten correcciones ni anulaciones.
+- El comprobante de WhatsApp usa el saldo devuelto al registrar el pago. Al reenviar un movimiento desde Pagadas se informa el saldo actual del préstamo.
 - Las operaciones críticas se ejecutan dentro de funciones PostgreSQL para evitar escrituras parciales o saldos inconsistentes.
 
 Flujo normal de estados:
@@ -144,7 +149,7 @@ ACTIVO → PAGADO → CERRADO
 | `npm run build` | Genera la compilación de producción en `dist/`. |
 | `npm run preview` | Sirve localmente la compilación de producción. |
 | `npm run lint` | Ejecuta ESLint sobre el proyecto. |
-| `npm test` | Ejecuta las pruebas de cálculos de préstamos y pagos. |
+| `npm test` | Comprueba cálculos, documentos, WhatsApp y operaciones SQL en PostgreSQL en memoria con PGlite y datos ficticios. |
 
 Antes de desplegar una versión nueva se recomienda ejecutar:
 
@@ -167,8 +172,13 @@ src/
 supabase/
 └── migrations.sql     Seguridad, almacenamiento y funciones financieras
 tests/
+├── contractSchedule.test.js
+├── customerRanking.test.js
+├── db.test.js
+├── financialRpc.test.js
 ├── loanCalculator.test.js
-└── paymentCalculator.test.js
+├── paymentCalculator.test.js
+└── whatsapp.test.js
 ```
 
 Las decisiones visuales y los patrones reutilizables están documentados en [.interface-design/system.md](./.interface-design/system.md).

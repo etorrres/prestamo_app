@@ -6,7 +6,7 @@ import DataTable from '../components/DataTable'
 import Modal from '../components/Modal'
 import { useAuth } from '../context/useAuth'
 import { FRECUENCIAS } from '../lib/constants'
-import { auditFields, friendlyError, selectUserRows } from '../lib/db'
+import { friendlyError, selectUserRows } from '../lib/db'
 import { formatDate, inputDate, money } from '../utils/formatters'
 import { calculateLoan } from '../utils/loanCalculator'
 import { requiredMessage, validatePositiveMoney } from '../utils/validators'
@@ -25,15 +25,16 @@ const defaultValues = {
 
 function canEditLoan(loan) {
   const status = loan?.estado_documental || 'BORRADOR'
-  return status !== 'APROBADO' && status !== 'FIRMADO'
+  return status === 'BORRADOR' && (loan.estado || 'ACTIVO') === 'ACTIVO' && !loan.hasPayments
 }
 
 function canCloseLoan(loan) {
-  return loan?.estado !== 'CERRADO' && Number(loan?.saldo ?? loan?.total_pagar) <= 0.009
+  return ['PAGADO', 'CANCELADO'].includes(loan?.estado) && loan.saldo != null && Number(loan.saldo) === 0
 }
 
 export default function Prestamos() {
   const { supabase, user } = useAuth()
+  const [formError, setFormError] = useState('')
   const [open, setOpen] = useState(false)
   const [editingLoan, setEditingLoan] = useState(null)
   const [prestamos, setPrestamos] = useState([])
@@ -58,14 +59,19 @@ export default function Prestamos() {
   async function load() {
     setLoading(true)
     setError('')
-    const [loanResult, clientResult, guarantorResult] = await Promise.all([
+    const [loanResult, clientResult, guarantorResult, paymentResult] = await Promise.all([
       selectUserRows(supabase, 'prestamos', user?.id),
       selectUserRows(supabase, 'clientes', user?.id),
       selectUserRows(supabase, 'avales', user?.id),
+      selectUserRows(supabase, 'pagos', user?.id, { select: 'prestamo_id', order: null }),
     ])
-    const loadError = loanResult.error || clientResult.error || guarantorResult.error
+    const loadError = loanResult.error || clientResult.error || guarantorResult.error || paymentResult.error
     if (loadError) setError(friendlyError(loadError))
-    setPrestamos(loanResult.data || [])
+    const withPayments = new Set(paymentResult.data?.map((payment) => payment.prestamo_id))
+    setPrestamos((loanResult.data || []).map((loan) => ({
+      ...loan,
+      hasPayments: Boolean(paymentResult.error) || withPayments.has(loan.id),
+    })))
     setClientes(clientResult.data || [])
     setAvales(guarantorResult.data || [])
     setLoading(false)
@@ -93,7 +99,8 @@ export default function Prestamos() {
 
   function openCreate() {
     setEditingLoan(null)
-    reset(defaultValues)
+    setFormError('')
+    reset({ ...defaultValues, fecha_contrato: inputDate(), fecha_inicio_pago: inputDate() })
     setOpen(true)
   }
 
@@ -103,6 +110,7 @@ export default function Prestamos() {
       return
     }
 
+    setFormError('')
     setEditingLoan(row)
     reset({
       aval_id: row.aval_id || '',
@@ -129,145 +137,43 @@ export default function Prestamos() {
       plazoMeses: values.plazo_meses,
     })
 
-    const payload = {
-      aval_id: values.aval_id || null,
-      cliente_id: values.cliente_id,
-      estado: 'ACTIVO',
-      fecha_contrato: values.fecha_contrato,
-      fecha_inicio: values.fecha_contrato,
-      fecha_inicio_pago: values.fecha_inicio_pago,
-      frecuencia: values.frecuencia,
-      frecuencia_pago: values.frecuencia,
-      interes_porcentaje: Number(values.interes_porcentaje),
-      interes_total: loan.interesTotal,
-      monto: loan.monto,
-      mora_periodo: Number(values.mora_periodo || 0),
-      plazo_meses: Number(values.plazo_meses),
-      saldo: loan.totalPagar,
-      total_pagar: loan.totalPagar,
-    }
-
-    if (editingLoan) {
-      if (!canEditLoan(editingLoan)) {
-        setError('Este contrato ya fue aprobado o firmado y no puede editarse.')
-        return
-      }
-
-      const [currentLoanResult, paymentsResult, paidInstallmentsResult] = await Promise.all([
-        supabase
-          .from('prestamos')
-          .select('estado_documental')
-          .eq('id', editingLoan.id)
-          .eq('user_id', user.id)
-          .single(),
-        supabase
-          .from('pagos')
-          .select('id', { count: 'exact', head: true })
-          .eq('prestamo_id', editingLoan.id)
-          .eq('user_id', user.id),
-        supabase
-          .from('cuotas')
-          .select('id', { count: 'exact', head: true })
-          .eq('prestamo_id', editingLoan.id)
-          .eq('user_id', user.id)
-          .eq('estado', 'PAGADA'),
-      ])
-
-      if (currentLoanResult.error || paymentsResult.error || paidInstallmentsResult.error) {
-        setError('No se pudo validar si el contrato tiene pagos registrados.')
-        return
-      }
-
-      if (!canEditLoan(currentLoanResult.data)) {
-        setError('Este contrato ya fue aprobado o firmado y no puede editarse.')
-        return
-      }
-
-      if ((paymentsResult.count || 0) > 0 || (paidInstallmentsResult.count || 0) > 0) {
-        setError('No se puede editar un contrato que ya tiene pagos o cuotas pagadas.')
-        return
-      }
-
-      const { error: updateError } = await supabase
-        .from('prestamos')
-        .update({ ...payload, ...auditFields(user.id), estado_documental: editingLoan.estado_documental || 'BORRADOR' })
-        .eq('id', editingLoan.id)
-        .eq('user_id', user.id)
-
-      if (updateError) {
-        setError(friendlyError(updateError))
-        return
-      }
-
-      const { error: deleteInstallmentsError } = await supabase
-        .from('cuotas')
-        .delete()
-        .eq('prestamo_id', editingLoan.id)
-        .eq('user_id', user.id)
-
-      if (deleteInstallmentsError) {
-        setError(friendlyError(deleteInstallmentsError))
-        return
-      }
-
-      const cuotas = loan.cuotas.map((cuota) => ({
-        ...cuota,
-        ...auditFields(user.id, true),
-        pagado: 0,
-        prestamo_id: editingLoan.id,
-      }))
-
-      const { error: cuotasError } = await supabase.from('cuotas').insert(cuotas)
-      if (cuotasError) {
-        setError(friendlyError(cuotasError))
-        return
-      }
-
-      setOpen(false)
-      setEditingLoan(null)
-      await load()
+    if (loan.error) {
+      setFormError(loan.error)
       return
     }
-
-    const { data, error: loanError } = await supabase
-      .from('prestamos')
-      .insert({ ...payload, ...auditFields(user.id, true), estado_documental: 'BORRADOR' })
-      .select()
-      .single()
-
-    if (loanError) {
-      setError(friendlyError(loanError))
+    setFormError('')
+    const { error: saveError } = await supabase.rpc('guardar_prestamo', {
+      p_prestamo_id: editingLoan?.id ?? null,
+      p_datos: {
+        aval_id: values.aval_id || null,
+        cliente_id: values.cliente_id,
+        fecha_contrato: values.fecha_contrato,
+        fecha_inicio_pago: values.fecha_inicio_pago,
+        frecuencia: values.frecuencia,
+        interes_porcentaje: Number(values.interes_porcentaje),
+        monto: loan.monto,
+        mora_periodo: Number(values.mora_periodo || 0),
+        plazo_meses: Number(values.plazo_meses),
+      },
+      p_cuotas: loan.cuotas,
+    })
+    if (saveError) {
+      setFormError(friendlyError(saveError))
       return
     }
-
-    const cuotas = loan.cuotas.map((cuota) => ({
-      ...cuota,
-      ...auditFields(user.id, true),
-      pagado: 0,
-      prestamo_id: data.id,
-    }))
-
-    const { error: cuotasError } = await supabase.from('cuotas').insert(cuotas)
-    if (cuotasError) {
-      setError(friendlyError(cuotasError))
-      return
-    }
-
     setOpen(false)
+    setEditingLoan(null)
     await load()
   }
 
   async function remove(row) {
-    const confirmed = window.confirm(`Eliminar prestamo de ${row.cliente}? Tambien se eliminaran sus cuotas y pagos.`)
-    if (!confirmed) return
-    await supabase.from('pagos').delete().eq('prestamo_id', row.id).eq('user_id', user.id)
-    await supabase.from('cuotas').delete().eq('prestamo_id', row.id).eq('user_id', user.id)
-    const { error: deleteError } = await supabase
-      .from('prestamos')
-      .delete()
-      .eq('id', row.id)
-      .eq('user_id', user.id)
-    if (deleteError) setError(friendlyError(deleteError))
+    if (!canEditLoan(row)) return
+    if (!window.confirm(`¿Eliminar el borrador de ${row.cliente} y sus cuotas sin pagos?`)) return
+    const { error: deleteError } = await supabase.rpc('eliminar_prestamo_borrador', { p_prestamo_id: row.id })
+    if (deleteError) {
+      setError(friendlyError(deleteError))
+      return
+    }
     await load()
   }
 
@@ -340,12 +246,19 @@ export default function Prestamos() {
             className="icon-btn"
             disabled={!canEditLoan(row)}
             onClick={() => openEdit(row)}
-            title={canEditLoan(row) ? 'Editar contrato' : 'Contrato aprobado o firmado'}
+            title={canEditLoan(row) ? 'Editar contrato' : 'Solo se permiten cambios en borradores sin historial de pagos.'}
             type="button"
           >
             <Edit3 className="h-4 w-4" />
           </button>
-          <button aria-label="Eliminar prestamo" className="icon-btn" onClick={() => remove(row)} type="button">
+          <button
+            aria-label="Eliminar préstamo"
+            className="icon-btn"
+            disabled={!canEditLoan(row)}
+            onClick={() => remove(row)}
+            title={canEditLoan(row) ? 'Eliminar borrador' : 'Solo se pueden eliminar borradores sin historial de pagos.'}
+            type="button"
+          >
             <Trash2 className="h-4 w-4" />
           </button>
         </div>
@@ -382,6 +295,7 @@ export default function Prestamos() {
 
       <Modal
         onClose={() => {
+          if (isSubmitting) return
           setOpen(false)
           setEditingLoan(null)
         }}
@@ -428,6 +342,8 @@ export default function Prestamos() {
                 className="field-input"
                 inputMode="decimal"
                 type="number"
+                min="0.01"
+                step="0.01"
                 {...register('monto', {
                   required: requiredMessage('Monto'),
                   validate: validatePositiveMoney,
@@ -543,9 +459,11 @@ export default function Prestamos() {
             </div>
           </div>
 
+          {formError ? <p className="field-error" role="alert">{formError}</p> : null}
           <div className="flex justify-end gap-2 pt-2">
             <button
               className="btn-secondary"
+              disabled={isSubmitting}
               onClick={() => {
                 setOpen(false)
                 setEditingLoan(null)

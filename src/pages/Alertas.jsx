@@ -46,7 +46,7 @@ export default function Alertas() {
     const today = inputDate()
 
     return cuotas
-      .filter((cuota) => cuota.estado !== 'PAGADA')
+      .filter((cuota) => cuota.estado !== 'PAGADA' && installmentBalance(cuota) > 0)
       .map((cuota) => {
         const loan = loanById.get(cuota.prestamo_id)
         const cliente = clientById.get(loan?.cliente_id)
@@ -125,7 +125,7 @@ export default function Alertas() {
           <div className="grid gap-4 sm:grid-cols-3">
             <StatCard icon={Bell} label="Vencidas" tone="red" value={vencidas.length} />
             <StatCard icon={Bell} label="Vence hoy" tone="amber" value={hoy.length} />
-            <StatCard icon={Bell} label="Vence en 3 dias" tone="blue" value={proximas.length} />
+            <StatCard icon={Bell} label="Próximos 3 días" tone="blue" value={proximas.length} />
           </div>
           <DataTable columns={columns} emptyText="No hay alertas activas." rows={rows} />
         </>

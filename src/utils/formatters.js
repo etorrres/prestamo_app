@@ -162,3 +162,10 @@ export function amountInWords(value = 0) {
   const words = integerToSpanish(whole).replace(/uno$/, 'un')
   return `${words.toLocaleUpperCase('es-HN')} ${currency}${centText}`
 }
+
+export function getContractNumber(loan) {
+  if (!loan) return ''
+  const explicitNumber = String(loan.numero_contrato || loan.numero || loan.codigo || loan.correlativo || '').trim()
+  if (explicitNumber) return explicitNumber.toLocaleUpperCase('es-HN')
+  return String(loan.id || '').slice(0, 8).toLocaleUpperCase('es-HN')
+}

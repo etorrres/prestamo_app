@@ -5,6 +5,7 @@ import {
   buildLoanSettlement,
   installmentBalance,
   rebuildInstallmentFromPayments,
+  recoveryPercentage,
   summarizeLoanInstallments,
 } from '../src/utils/paymentCalculator.js'
 
@@ -124,4 +125,11 @@ test('una liquidación sin saldo no crea movimientos nuevos', () => {
   assert.equal(result.monto, 0)
   assert.equal(result.cuotas, 0)
   assert.deepEqual(result.payments, [])
+})
+
+test('el dashboard solo muestra recuperación completa cuando el saldo llega a cero', () => {
+  assert.equal(recoveryPercentage(0, 0), 0)
+  assert.equal(recoveryPercentage(100, 200), 33.33)
+  assert.equal(recoveryPercentage(9999.99, 0.01), 99.99)
+  assert.equal(recoveryPercentage(10000, 0), 100)
 })
