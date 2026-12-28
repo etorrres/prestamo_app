@@ -21,6 +21,7 @@ export function overdueReminder({ acreedora, cliente, cuota }) {
 
 export function buildPaymentReceipt({ cliente, prestamo, cuota, pago, resultado }) {
   if (!cliente || !prestamo || cliente.id !== prestamo.cliente_id) return null
+  if (prestamo.estado === 'ANULADO') return null
   if (pago.estado && pago.estado !== 'APLICADO') return null
   if (pago.prestamo_id && pago.prestamo_id !== prestamo.id) return null
   if (cuota && cuota.prestamo_id !== prestamo.id) return null

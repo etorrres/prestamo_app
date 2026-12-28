@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
-import { Archive, Edit3, Loader2, Plus, Trash2 } from 'lucide-react'
+import { Archive, Ban, Edit3, Loader2, Plus, Trash2 } from 'lucide-react'
 import Badge from '../components/Badge'
 import DataTable from '../components/DataTable'
 import Modal from '../components/Modal'
 import { useAuth } from '../context/useAuth'
 import { FRECUENCIAS } from '../lib/constants'
 import { friendlyError, selectUserRows } from '../lib/db'
-import { formatDate, inputDate, money } from '../utils/formatters'
+import { formatDate, getContractNumber, inputDate, money } from '../utils/formatters'
 import { calculateLoan } from '../utils/loanCalculator'
+import { canVoidLoan } from '../utils/portfolio'
 import { requiredMessage, validatePositiveMoney } from '../utils/validators'
 
 const defaultValues = {
@@ -41,6 +42,11 @@ export default function Prestamos() {
   const [formError, setFormError] = useState('')
   const [open, setOpen] = useState(false)
   const [editingLoan, setEditingLoan] = useState(null)
+  const [showVoided, setShowVoided] = useState(false)
+  const [voidTarget, setVoidTarget] = useState(null)
+  const [voidReason, setVoidReason] = useState('')
+  const [voidError, setVoidError] = useState('')
+  const [voiding, setVoiding] = useState(false)
   const [prestamos, setPrestamos] = useState([])
   const [clientes, setClientes] = useState([])
   const [avales, setAvales] = useState([])
@@ -106,6 +112,39 @@ export default function Prestamos() {
       cliente: clients.get(row.cliente_id) || 'Sin cliente',
     }))
   }, [avales, clientes, prestamos])
+
+  const portfolio = rows.filter((row) => row.estado !== 'ANULADO')
+  const voided = rows.filter((row) => row.estado === 'ANULADO')
+
+  function openVoid(row) {
+    if (!canVoidLoan(row)) return
+    setVoidReason('')
+    setVoidError('')
+    setSuccess('')
+    setVoidTarget(row)
+  }
+
+  async function voidLoan(event) {
+    event.preventDefault()
+    if (!voidTarget || voiding || voidReason.trim().length < 5) return
+    setVoiding(true)
+    setVoidError('')
+    try {
+      const { error: rpcError } = await supabase.rpc('anular_prestamo', {
+        p_prestamo_id: voidTarget.id,
+        p_motivo: voidReason.trim(),
+      })
+      if (rpcError) {
+        setVoidError(friendlyError(rpcError))
+        return
+      }
+      setVoidTarget(null)
+      setSuccess(`Contrato #${getContractNumber(voidTarget)} de ${voidTarget.cliente} anulado. Puedes consultarlo en Anulados.`)
+      await load()
+    } finally {
+      setVoiding(false)
+    }
+  }
 
   function openCreate() {
     setEditingLoan(null)
@@ -173,6 +212,7 @@ export default function Prestamos() {
     }
     setOpen(false)
     setEditingLoan(null)
+    setShowVoided(false)
     await load()
   }
 
@@ -219,7 +259,12 @@ export default function Prestamos() {
     {
       header: 'Contrato',
       key: 'fecha_contrato',
-      render: (row) => formatDate(row.fecha_contrato || row.fecha_inicio),
+      render: (row) => (
+        <div>
+          <p className="font-semibold">#{getContractNumber(row)}</p>
+          <p className="mt-1 text-xs">{formatDate(row.fecha_contrato || row.fecha_inicio)}</p>
+        </div>
+      ),
     },
     {
       header: 'Inicio pago',
@@ -241,6 +286,17 @@ export default function Prestamos() {
       key: 'acciones',
       render: (row) => (
         <div className="flex gap-2">
+          {canVoidLoan(row) ? (
+            <button
+              aria-label={`Anular contrato #${getContractNumber(row)} de ${row.cliente}`}
+              className="btn-secondary min-h-10 px-3 text-xs text-red-700 dark:text-red-300"
+              onClick={() => openVoid(row)}
+              type="button"
+            >
+              <Ban className="h-4 w-4" />
+              Anular
+            </button>
+          ) : null}
           <button
             aria-label="Dar de baja contrato pagado"
             className="icon-btn text-emerald-700 dark:text-emerald-300"
@@ -276,6 +332,20 @@ export default function Prestamos() {
     },
   ]
 
+  const voidedColumns = [
+    ...columns.filter(({ key }) => ['cliente', 'fecha_contrato', 'total_pagar', 'estado'].includes(key)),
+    {
+      header: 'Fecha de anulación',
+      key: 'anulado_en',
+      render: (row) => row.anulado_en ? formatDate(new Date(row.anulado_en)) : 'Sin fecha',
+    },
+    {
+      header: 'Motivo',
+      key: 'motivo_anulacion',
+      render: (row) => <p className="min-w-48 max-w-96 whitespace-normal break-words">{row.motivo_anulacion}</p>,
+    },
+  ]
+
   return (
     <section className="page-shell">
       <div className="page-header">
@@ -292,16 +362,67 @@ export default function Prestamos() {
       </div>
 
       {error ? <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">{error}</p> : null}
-      {success ? <p className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{success}</p> : null}
+      {success ? <p className="rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-700" role="status">{success}</p> : null}
 
-      {loading ? (
-        <div className="surface grid place-items-center p-10 text-sm text-slate-500">
-          <Loader2 className="mb-2 h-5 w-5 animate-spin" />
-          Cargando prestamos
+      <div className="surface overflow-hidden">
+        <div className="payment-tabs" role="group" aria-label="Filtrar contratos">
+          <button className="payment-tab" aria-pressed={!showVoided} onClick={() => setShowVoided(false)} type="button">
+            Préstamos <span>{portfolio.length}</span>
+          </button>
+          <button className="payment-tab" aria-pressed={showVoided} onClick={() => setShowVoided(true)} type="button">
+            Anulados <span>{voided.length}</span>
+          </button>
         </div>
-      ) : (
-        <DataTable columns={columns} emptyText="No hay prestamos registrados." rows={rows} />
-      )}
+        {loading ? (
+          <div className="grid place-items-center p-10 text-sm text-slate-500">
+            <Loader2 className="mb-2 h-5 w-5 animate-spin" />
+            Cargando préstamos
+          </div>
+        ) : showVoided ? (
+          <DataTable columns={voidedColumns} emptyText="No hay contratos anulados." rows={voided} />
+        ) : (
+          <DataTable columns={columns} emptyText="No hay préstamos registrados." rows={portfolio} />
+        )}
+      </div>
+
+      <Modal onClose={() => { if (!voiding) setVoidTarget(null) }} open={Boolean(voidTarget)} title="Anular contrato">
+        {voidTarget && (
+          <form className="grid gap-5" onSubmit={voidLoan}>
+            <div className="surface-muted p-4">
+              <p className="font-semibold">{voidTarget.cliente} · Contrato #{getContractNumber(voidTarget)}</p>
+              <p className="mt-1 text-sm tabular-nums">
+                {formatDate(voidTarget.fecha_contrato || voidTarget.fecha_inicio)} · Total {money(voidTarget.total_pagar)}
+              </p>
+            </div>
+            <p className="text-sm leading-6">
+              El contrato dejará de contar en la cartera, los cobros y las alertas. Se conservarán las cuotas
+              y el historial de pagos. <strong>Esta acción no se puede deshacer.</strong>
+            </p>
+            <label>
+              <span className="field-label">Motivo de la anulación</span>
+              <textarea
+                className="field-input min-h-24 resize-y"
+                disabled={voiding}
+                onChange={(event) => setVoidReason(event.target.value)}
+                placeholder="Por ejemplo, contrato registrado por duplicado"
+                required
+                value={voidReason}
+              />
+              <span className="text-xs text-slate-500 dark:text-slate-400">Escribe al menos 5 caracteres.</span>
+            </label>
+            {voidError && <p className="field-error" role="alert">{voidError}</p>}
+            <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+              <button className="btn-secondary" disabled={voiding} onClick={() => setVoidTarget(null)} type="button">
+                Volver
+              </button>
+              <button className="btn-danger min-h-11" disabled={voiding || voidReason.trim().length < 5} type="submit">
+                {voiding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
+                Anular contrato
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       <Modal
         onClose={() => {

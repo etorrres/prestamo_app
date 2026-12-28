@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Loader2, PenLine, Printer } from 'lucide-react'
 import { contractSchedule } from '../utils/contractSchedule'
+import { portfolioRows } from '../utils/portfolio'
 import Badge from '../components/Badge'
 import SignaturePad from '../components/SignaturePad'
 import { useAuth } from '../context/useAuth'
@@ -49,12 +50,13 @@ export default function ContratoPagare() {
     ])
     const loadError = loanResult.error || clientResult.error || guarantorResult.error || installmentResult.error
     if (loadError) setError(friendlyError(loadError))
-    setPrestamos(loanResult.data || [])
+    const portfolio = portfolioRows(loanResult.data || [], installmentResult.data || [])
+    setPrestamos(portfolio.loans)
     setClientes(clientResult.data || [])
     setAvales(guarantorResult.data || [])
-    setCuotas(installmentResult.data || [])
+    setCuotas(portfolio.installments)
     setAcreedora(configResult.data)
-    setSelectedId((current) => current || loanResult.data?.[0]?.id || '')
+    setSelectedId((current) => portfolio.loans.some((loan) => loan.id === current) ? current : portfolio.loans[0]?.id || '')
     setLoading(false)
   }
 

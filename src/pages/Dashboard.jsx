@@ -7,6 +7,7 @@ import { rankCustomersByPunctuality } from '../utils/customerRanking'
 import { inputDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
 import { installmentBalance, recoveryPercentage } from '../utils/paymentCalculator'
+import { portfolioRows } from '../utils/portfolio'
 
 function ratingClass(rating) {
   if (rating === 'Excelente') return 'reputation-excellent'
@@ -35,9 +36,10 @@ export default function Dashboard() {
     ])
     const loadError = loanResult.error || installmentResult.error || paymentResult.error || clientResult.error
     setError(loadError ? friendlyError(loadError) : '')
-    setPrestamos(loanResult.data || [])
-    setCuotas(installmentResult.data || [])
-    setPagos(paymentResult.data || [])
+    const portfolio = portfolioRows(loanResult.data || [], installmentResult.data || [], paymentResult.data || [])
+    setPrestamos(portfolio.loans)
+    setCuotas(portfolio.installments)
+    setPagos(portfolio.payments)
     setClientes(clientResult.data || [])
     setLoading(false)
   }, [supabase, user?.id])

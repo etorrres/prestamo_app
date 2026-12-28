@@ -12,6 +12,7 @@ import { formatDate, formatPhone, inputDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
 import { installmentBalance, summarizeLoanInstallments } from '../utils/paymentCalculator'
 import { filterPaymentHistory } from '../utils/paymentHistory'
+import { canCollectLoan } from '../utils/portfolio'
 import { requiredMessage, validatePositiveMoney } from '../utils/validators'
 import { buildPaymentReceipt, openWhatsapp, paymentReceiptMessage } from '../utils/whatsapp'
 
@@ -134,6 +135,7 @@ export default function Pagos() {
     const loans = new Map(prestamos.map((row) => [row.id, row]))
     const clients = new Map(clientes.map((row) => [row.id, row]))
     return cuotas
+      .filter((cuota) => canCollectLoan(loans.get(cuota.prestamo_id)))
       .map((cuota) => {
         const loan = loans.get(cuota.prestamo_id)
         const client = clients.get(loan?.cliente_id)
@@ -157,7 +159,7 @@ export default function Pagos() {
   const loanOptions = useMemo(() => {
     const clients = new Map(clientes.map((row) => [row.id, row]))
     return prestamos
-      .filter((loan) => loan.estado !== 'CERRADO' && Number(loan.saldo ?? loan.total_pagar) > 0)
+      .filter((loan) => canCollectLoan(loan) && Number(loan.saldo ?? loan.total_pagar) > 0)
       .filter((loan) => (selectedClientId ? loan.cliente_id === selectedClientId : true))
       .map((loan) => {
         const client = clients.get(loan.cliente_id)
@@ -181,7 +183,7 @@ export default function Pagos() {
   const selectedLoanSummary = useMemo(() => {
     if (!selectedLoanId) return null
     const loan = prestamos.find((row) => row.id === selectedLoanId)
-    if (!loan) return null
+    if (!canCollectLoan(loan)) return null
     const client = clientes.find((row) => row.id === loan.cliente_id)
     const loanInstallments = cuotas.filter((row) => row.prestamo_id === loan.id)
     const summary = summarizeLoanInstallments(loanInstallments)
@@ -208,7 +210,8 @@ export default function Pagos() {
         ...pago,
         cliente_id: loan?.cliente_id || '',
         cliente: client?.nombre || 'Sin cliente',
-        closed: loan?.estado === 'CERRADO',
+        closed: !canCollectLoan(loan),
+        voidedLoan: loan?.estado === 'ANULADO',
         cuota_numero: installment?.numero || 'N/D',
         estado: pago.estado || 'APLICADO',
         receipt: buildPaymentReceipt({ cliente: client, prestamo: loan, cuota: installment, pago }),
@@ -547,7 +550,9 @@ export default function Pagos() {
       render: (row) => (
         <div>
           <p className="font-semibold text-slate-950 dark:text-white">{row.cliente}</p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Cuota #{row.cuota_numero}</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Cuota #{row.cuota_numero}{row.voidedLoan && ' · Contrato anulado'}
+          </p>
         </div>
       ),
     },

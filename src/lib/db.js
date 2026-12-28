@@ -28,6 +28,9 @@ export function friendlyError(error) {
     'Ya existe otra cuota con ese número.',
     'Solo se puede cerrar un contrato pagado en su totalidad.',
     'El contrato ya está cerrado.',
+    'El contrato ya está anulado.',
+    'Solo se pueden anular contratos activos.',
+    'Anula todos los pagos aplicados antes de anular el contrato.',
     'El contrato no tiene saldo pendiente.',
     'No fue posible completar la liquidación del contrato.',
   ]

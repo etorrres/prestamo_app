@@ -112,6 +112,7 @@ Funciones financieras incluidas:
 | `liquidar_prestamo` | Aplica el saldo contractual completo a todas las cuotas pendientes y deja el préstamo `PAGADO`. |
 | `corregir_pago` | Marca el pago original como corregido, crea su reemplazo y recalcula saldos. |
 | `anular_pago` | Anula un pago sin borrarlo y devuelve su importe al saldo pendiente. |
+| `anular_prestamo` | Retira un contrato activo sin pagos aplicados de la cartera y registra el motivo y la fecha. |
 | `actualizar_cuota` | Corrige una cuota sin pagos asociados. |
 | `eliminar_cuota` | Elimina una cuota válida, renumera el calendario y recalcula el préstamo. |
 | `cerrar_prestamo_pagado` | Cambia a `CERRADO` un contrato cuyo saldo recalculado sea cero. |
@@ -140,7 +141,14 @@ Flujo normal de estados:
 
 ```text
 ACTIVO → PAGADO → CERRADO
+ACTIVO → ANULADO
 ```
+
+### Anular un contrato
+
+En **Préstamos**, localiza el contrato por cliente y número. Si aún tiene abonos aplicados, anúlalos primero en **Pagos → Pagadas**. Selecciona **Anular**, comprueba el contrato y el total, escribe un motivo de al menos cinco caracteres y confirma con **Anular contrato**.
+
+La anulación es definitiva en la aplicación. El saldo por cobrar queda en cero sin registrar un ingreso. El contrato deja de aparecer en los totales de cartera, la puntuación del cliente, las cuotas, las alertas y la generación de documentos. Se conservan los importes originales, el calendario y los movimientos. Consulta el motivo y la fecha en **Préstamos → Anulados** y los pagos revertidos en **Pagos → Anuladas**.
 
 ## Comandos disponibles
 
@@ -179,6 +187,8 @@ tests/
 ├── financialRpc.test.js
 ├── loanCalculator.test.js
 ├── paymentCalculator.test.js
+├── paymentHistory.test.js
+├── portfolio.test.js
 └── whatsapp.test.js
 ```
 

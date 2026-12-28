@@ -9,6 +9,7 @@ import { friendlyError, selectUserRows } from '../lib/db'
 import { formatDate, inputDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
 import { installmentBalance } from '../utils/paymentCalculator'
+import { portfolioRows } from '../utils/portfolio'
 import { openWhatsapp, overdueReminder, preventiveReminder } from '../utils/whatsapp'
 
 export default function Alertas() {
@@ -31,8 +32,9 @@ export default function Alertas() {
       ])
       const loadError = installmentResult.error || loanResult.error || clientResult.error
       if (loadError) setError(friendlyError(loadError))
-      setCuotas(installmentResult.data || [])
-      setPrestamos(loanResult.data || [])
+      const portfolio = portfolioRows(loanResult.data || [], installmentResult.data || [])
+      setCuotas(portfolio.installments)
+      setPrestamos(portfolio.loans)
       setClientes(clientResult.data || [])
       setAcreedora(configResult.data)
       setLoading(false)

@@ -9,6 +9,7 @@ import { friendlyError, selectUserRows } from '../lib/db'
 import { formatDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
 import { installmentBalance } from '../utils/paymentCalculator'
+import { portfolioRows } from '../utils/portfolio'
 
 export default function Cuotas() {
   const { supabase, user } = useAuth()
@@ -51,8 +52,9 @@ export default function Cuotas() {
     ])
     const loadError = installmentResult.error || loanResult.error || clientResult.error || paymentResult.error
     if (loadError) setError(friendlyError(loadError))
-    setCuotas(installmentResult.data || [])
-    setPrestamos(loanResult.data || [])
+    const portfolio = portfolioRows(loanResult.data || [], installmentResult.data || [])
+    setCuotas(portfolio.installments)
+    setPrestamos(portfolio.loans)
     setClientes(clientResult.data || [])
     setPagos(paymentResult.data || [])
     setLoading(false)

@@ -28,6 +28,8 @@ alter table prestamos
   add column if not exists total_pagar numeric(14,2) default 0,
   add column if not exists saldo numeric(14,2) default 0,
   add column if not exists estado text default 'ACTIVO',
+  add column if not exists anulado_en timestamptz,
+  add column if not exists motivo_anulacion text,
   add column if not exists estado_documental text default 'BORRADOR',
   add column if not exists firma_acreedora_url text,
   add column if not exists firma_acreedora_alto integer default 96,
@@ -129,11 +131,25 @@ create policy prestamos_por_usuario on prestamos
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
+-- Solo la función de anulación puede pasar a ANULADO. El historial queda en lectura.
+drop policy if exists proteger_prestamo_anulado on prestamos;
+create policy proteger_prestamo_anulado on prestamos as restrictive for update to authenticated
+  using (estado is distinct from 'ANULADO')
+  with check (estado is distinct from 'ANULADO');
+
 drop policy if exists cuotas_por_usuario on cuotas;
 create policy cuotas_por_usuario on cuotas
   for all to authenticated
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+drop policy if exists proteger_edicion_cuota_anulada on cuotas;
+create policy proteger_edicion_cuota_anulada on cuotas as restrictive for update to authenticated
+  using (not exists (select 1 from public.prestamos pr where pr.id = cuotas.prestamo_id and pr.estado = 'ANULADO'));
+
+drop policy if exists proteger_insercion_cuota_anulada on cuotas;
+create policy proteger_insercion_cuota_anulada on cuotas as restrictive for insert to authenticated
+  with check (not exists (select 1 from public.prestamos pr where pr.id = cuotas.prestamo_id and pr.estado = 'ANULADO'));
 
 drop policy if exists pagos_por_usuario on pagos;
 drop policy if exists pagos_lectura_por_usuario on pagos;
@@ -143,7 +159,9 @@ create policy pagos_lectura_por_usuario on pagos
   using (auth.uid() = user_id);
 create policy pagos_insercion_por_usuario on pagos
   for insert to authenticated
-  with check (auth.uid() = user_id);
+  with check (auth.uid() = user_id and not exists (
+    select 1 from public.prestamos pr where pr.id = pagos.prestamo_id and pr.estado = 'ANULADO'
+  ));
 
 -- Evita que un cliente antiguo elimine el historial mediante las cascadas del préstamo.
 drop policy if exists proteger_historial_prestamo on prestamos;
@@ -160,7 +178,7 @@ create policy proteger_cuota_pagada on cuotas as restrictive for delete to authe
   using (
     coalesce(pagado, 0) = 0 and coalesce(estado, 'PENDIENTE') not in ('PAGADA','PARCIAL')
     and not exists (select 1 from public.pagos p where p.cuota_id = cuotas.id and p.estado = 'APLICADO')
-    and not exists (select 1 from public.prestamos pr where pr.id = cuotas.prestamo_id and pr.estado = 'CERRADO')
+    and not exists (select 1 from public.prestamos pr where pr.id = cuotas.prestamo_id and pr.estado in ('CERRADO', 'ANULADO'))
   );
 
 drop policy if exists configuracion_por_usuario on configuracion;
@@ -200,8 +218,49 @@ begin
   where id = p_id and user_id = auth.uid() for update;
   if not found then raise exception 'Contrato no encontrado.'; end if;
   if v_estado = 'CERRADO' then raise exception 'El contrato ya está cerrado.'; end if;
+  if v_estado = 'ANULADO' then raise exception 'El contrato ya está anulado.'; end if;
 end;
 $$;
+
+-- La anulación retira el saldo de cobro sin registrar ingresos ni borrar movimientos.
+create or replace function public.anular_prestamo(p_prestamo_id uuid, p_motivo text)
+returns void language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_estado text;
+  v_motivo text := nullif(btrim(p_motivo), '');
+begin
+  if v_motivo is null or char_length(v_motivo) < 5 then
+    raise exception 'Indica un motivo de anulación de al menos 5 caracteres.';
+  end if;
+
+  select estado into v_estado from public.prestamos
+  where id = p_prestamo_id and user_id = auth.uid() for update;
+  if not found then raise exception 'Contrato no encontrado.'; end if;
+  if v_estado = 'ANULADO' then raise exception 'El contrato ya está anulado.'; end if;
+  if coalesce(v_estado, 'ACTIVO') <> 'ACTIVO' then
+    raise exception 'Solo se pueden anular contratos activos.';
+  end if;
+  if exists (
+    select 1 from public.pagos
+    where prestamo_id = p_prestamo_id and user_id = auth.uid() and coalesce(estado, 'APLICADO') = 'APLICADO'
+  ) or exists (
+    select 1 from public.cuotas
+    where prestamo_id = p_prestamo_id and user_id = auth.uid()
+      and (pagado > 0 or estado in ('PAGADA', 'PARCIAL'))
+  ) then
+    raise exception 'Anula todos los pagos aplicados antes de anular el contrato.';
+  end if;
+
+  update public.prestamos
+  set estado = 'ANULADO', saldo = 0, motivo_anulacion = v_motivo,
+      anulado_en = now(), fecha_actualizacion = now()
+  where id = p_prestamo_id and user_id = auth.uid();
+end;
+$$;
+
+revoke all on function public.anular_prestamo(uuid, text) from public, anon;
+grant execute on function public.anular_prestamo(uuid, text) to authenticated;
 
 create or replace function public.validar_borrador(p_id uuid)
 returns void language plpgsql security invoker set search_path = public, pg_temp
@@ -365,6 +424,7 @@ begin
   from public.cuotas
   where prestamo_id = p_prestamo_id and user_id = auth.uid();
 
+  if v_estado_actual = 'ANULADO' then raise exception 'El contrato ya está anulado.'; end if;
   if v_estado_actual = 'CERRADO' then
     if v_saldo <> 0 then raise exception 'El contrato ya está cerrado.'; end if;
     return;
@@ -558,6 +618,7 @@ begin
 
   if not found then raise exception 'Contrato no encontrado.'; end if;
   if v_prestamo.estado = 'CERRADO' then raise exception 'El contrato ya está cerrado.'; end if;
+  if v_prestamo.estado = 'ANULADO' then raise exception 'El contrato ya está anulado.'; end if;
 
   for v_cuota in
     select *
