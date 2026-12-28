@@ -25,7 +25,11 @@ const defaultValues = {
 
 function canEditLoan(loan) {
   const status = loan?.estado_documental || 'BORRADOR'
-  return status === 'BORRADOR' && (loan.estado || 'ACTIVO') === 'ACTIVO' && !loan.hasPayments
+  return status === 'BORRADOR' && (loan.estado || 'ACTIVO') === 'ACTIVO' && !loan.hasAppliedPayments
+}
+
+function canDeleteLoan(loan) {
+  return canEditLoan(loan) && !loan.hasPaymentHistory
 }
 
 function canCloseLoan(loan) {
@@ -63,14 +67,20 @@ export default function Prestamos() {
       selectUserRows(supabase, 'prestamos', user?.id),
       selectUserRows(supabase, 'clientes', user?.id),
       selectUserRows(supabase, 'avales', user?.id),
-      selectUserRows(supabase, 'pagos', user?.id, { select: 'prestamo_id', order: null }),
+      selectUserRows(supabase, 'pagos', user?.id, { select: 'prestamo_id,estado', order: null }),
     ])
     const loadError = loanResult.error || clientResult.error || guarantorResult.error || paymentResult.error
     if (loadError) setError(friendlyError(loadError))
-    const withPayments = new Set(paymentResult.data?.map((payment) => payment.prestamo_id))
+    const withHistory = new Set()
+    const withAppliedPayments = new Set()
+    for (const payment of paymentResult.data || []) {
+      withHistory.add(payment.prestamo_id)
+      if ((payment.estado || 'APLICADO') === 'APLICADO') withAppliedPayments.add(payment.prestamo_id)
+    }
     setPrestamos((loanResult.data || []).map((loan) => ({
       ...loan,
-      hasPayments: Boolean(paymentResult.error) || withPayments.has(loan.id),
+      hasAppliedPayments: Boolean(paymentResult.error) || withAppliedPayments.has(loan.id),
+      hasPaymentHistory: withHistory.has(loan.id),
     })))
     setClientes(clientResult.data || [])
     setAvales(guarantorResult.data || [])
@@ -106,7 +116,7 @@ export default function Prestamos() {
 
   function openEdit(row) {
     if (!canEditLoan(row)) {
-      setError('Solo se pueden editar contratos en estado BORRADOR.')
+      setError('Solo se pueden editar borradores activos sin pagos aplicados.')
       return
     }
 
@@ -167,7 +177,7 @@ export default function Prestamos() {
   }
 
   async function remove(row) {
-    if (!canEditLoan(row)) return
+    if (!canDeleteLoan(row)) return
     if (!window.confirm(`¿Eliminar el borrador de ${row.cliente} y sus cuotas sin pagos?`)) return
     const { error: deleteError } = await supabase.rpc('eliminar_prestamo_borrador', { p_prestamo_id: row.id })
     if (deleteError) {
@@ -246,7 +256,7 @@ export default function Prestamos() {
             className="icon-btn"
             disabled={!canEditLoan(row)}
             onClick={() => openEdit(row)}
-            title={canEditLoan(row) ? 'Editar contrato' : 'Solo se permiten cambios en borradores sin historial de pagos.'}
+            title={canEditLoan(row) ? 'Editar contrato' : 'Solo se pueden editar borradores activos sin pagos aplicados.'}
             type="button"
           >
             <Edit3 className="h-4 w-4" />
@@ -254,9 +264,9 @@ export default function Prestamos() {
           <button
             aria-label="Eliminar préstamo"
             className="icon-btn"
-            disabled={!canEditLoan(row)}
+            disabled={!canDeleteLoan(row)}
             onClick={() => remove(row)}
-            title={canEditLoan(row) ? 'Eliminar borrador' : 'Solo se pueden eliminar borradores sin historial de pagos.'}
+            title={canDeleteLoan(row) ? 'Eliminar borrador' : 'Solo se pueden eliminar borradores sin historial de pagos.'}
             type="button"
           >
             <Trash2 className="h-4 w-4" />
@@ -303,6 +313,11 @@ export default function Prestamos() {
         title={editingLoan ? 'Editar contrato' : 'Nuevo prestamo'}
       >
         <form className="grid gap-4" onSubmit={handleSubmit(onSubmit)}>
+          {editingLoan?.hasPaymentHistory ? (
+            <p className="surface-muted p-3 text-sm">
+              No quedan pagos aplicados. Al guardar se recalcularán las cuotas y se conservará el historial de pagos.
+            </p>
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
               <span className="field-label">Cliente</span>

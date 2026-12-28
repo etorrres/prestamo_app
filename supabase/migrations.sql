@@ -213,11 +213,12 @@ begin
       and coalesce(estado_documental, 'BORRADOR') = 'BORRADOR' and coalesce(estado, 'ACTIVO') = 'ACTIVO'
   ) or exists (
     select 1 from public.pagos where prestamo_id = p_id and user_id = auth.uid()
+      and coalesce(estado, 'APLICADO') = 'APLICADO'
   ) or exists (
     select 1 from public.cuotas where prestamo_id = p_id and user_id = auth.uid()
       and (pagado > 0 or estado in ('PAGADA', 'PARCIAL'))
   ) then
-    raise exception 'Solo se permiten cambios en borradores sin historial de pagos.';
+    raise exception 'Solo se pueden editar borradores activos sin pagos aplicados.';
   end if;
 end;
 $$;
@@ -227,6 +228,11 @@ returns void language plpgsql security invoker set search_path = public, pg_temp
 as $$
 begin
   perform public.validar_borrador(p_prestamo_id);
+  if exists (
+    select 1 from public.pagos where prestamo_id = p_prestamo_id and user_id = auth.uid()
+  ) then
+    raise exception 'Solo se pueden eliminar borradores sin historial de pagos.';
+  end if;
   delete from public.cuotas where prestamo_id = p_prestamo_id and user_id = auth.uid();
   delete from public.prestamos where id = p_prestamo_id and user_id = auth.uid();
   if not found then raise exception 'Contrato no encontrado.'; end if;
@@ -241,6 +247,7 @@ declare
   v public.prestamos%rowtype;
   v_id uuid := p_prestamo_id;
   v_cantidad integer;
+  v_movimientos bigint;
   v_capital numeric;
   v_interes numeric;
 begin
@@ -268,6 +275,7 @@ begin
     ) returning id into v_id;
   else
     perform public.validar_borrador(v_id);
+    select count(*) into v_movimientos from public.pagos where prestamo_id = v_id and user_id = auth.uid();
     update public.prestamos set
       cliente_id = v.cliente_id, aval_id = v.aval_id, fecha_inicio = v.fecha_contrato,
       fecha_contrato = v.fecha_contrato, fecha_inicio_pago = v.fecha_inicio_pago,
@@ -277,19 +285,36 @@ begin
       saldo = v.total_pagar, total_pagar = v.total_pagar, fecha_actualizacion = now()
     where id = v_id and user_id = auth.uid();
     if not found then raise exception 'Contrato no encontrado.'; end if;
-    delete from public.cuotas where prestamo_id = v_id and user_id = auth.uid();
+    -- Conservar los identificadores de las cuotas que siguen en el calendario.
+    delete from public.cuotas where prestamo_id = v_id and user_id = auth.uid()
+      and (numero is null or numero not between 1 and v_cantidad);
+    if (select count(*) from public.pagos where prestamo_id = v_id and user_id = auth.uid()) <> v_movimientos then
+      raise exception 'No se pudo conservar el historial de pagos.';
+    end if;
   end if;
 
+  with calendario as (
+    select n::integer as numero, (c->>'fecha_vencimiento')::date as vencimiento,
+      (c->>'capital')::numeric as capital, (c->>'interes')::numeric as interes, (c->>'total')::numeric as total
+    from jsonb_array_elements(p_cuotas) with ordinality as filas(c,n)
+  ), actualizadas as (
+    update public.cuotas q set
+      fecha_vencimiento = c.vencimiento, capital = c.capital, interes = c.interes, total = c.total,
+      pagado = 0, estado = 'PENDIENTE', fecha_pago = null, fecha_actualizacion = now()
+    from calendario c
+    where q.prestamo_id = v_id and q.user_id = auth.uid() and q.numero = c.numero
+    returning q.numero
+  )
   insert into public.cuotas (
     user_id, prestamo_id, numero, fecha_vencimiento, capital, interes, total, pagado, estado, fecha_creacion, fecha_actualizacion
   )
-  select auth.uid(), v_id, n, (c->>'fecha_vencimiento')::date, (c->>'capital')::numeric,
-    (c->>'interes')::numeric, (c->>'total')::numeric, 0, 'PENDIENTE', now(), now()
-  from jsonb_array_elements(p_cuotas) with ordinality as calendario(c,n);
+  select auth.uid(), v_id, c.numero, c.vencimiento, c.capital, c.interes, c.total, 0, 'PENDIENTE', now(), now()
+  from calendario c where not exists (select 1 from actualizadas a where a.numero = c.numero);
 
   select sum(capital), sum(interes) into v_capital, v_interes
   from public.cuotas where prestamo_id = v_id and user_id = auth.uid()
-  having count(*) = v_cantidad and bool_and(coalesce(
+  having count(*) = v_cantidad and count(distinct numero) = v_cantidad
+    and jsonb_array_length(p_cuotas) = v_cantidad and bool_and(coalesce(
     fecha_vencimiento is not null and capital >= 0 and interes >= 0 and total > 0 and total = capital + interes, false
   ));
   if not found or v_capital <> v.monto or v_interes <> v.interes_total then

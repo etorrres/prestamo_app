@@ -127,6 +127,7 @@ Funciones financieras incluidas:
 - Un abono exacto cambia la cuota a `PAGADA`; uno menor la cambia a `PARCIAL`.
 - Un pago corregido conserva el movimiento original como `CORREGIDO` y crea un reemplazo `APLICADO`.
 - Un pago anulado permanece en el historial como `ANULADO`, pero deja de afectar el saldo.
+- Un préstamo activo en borrador se puede editar al anular el último pago aplicado. Los movimientos anulados y corregidos se conservan. Si se acorta el plazo, los movimientos de cuotas retiradas quedan en el historial del préstamo sin cuota asociada. La eliminación sigue reservada a borradores sin historial.
 - Una liquidación anticipada cubre en una sola transacción el saldo contractual de todas las cuotas pendientes, registra un movimiento por cuota y deja el préstamo `PAGADO`.
 - Las cuotas con pagos `APLICADO` no pueden corregirse ni eliminarse. Primero debe corregirse o anularse el pago asociado.
 - Un préstamo queda `PAGADO` cuando todas sus cuotas tienen saldo cero.

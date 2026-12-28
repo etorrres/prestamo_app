@@ -11,6 +11,7 @@ import { friendlyError, selectUserRows } from '../lib/db'
 import { formatDate, formatPhone, inputDate, money } from '../utils/formatters'
 import { getInstallmentVisualState } from '../utils/loanCalculator'
 import { installmentBalance, summarizeLoanInstallments } from '../utils/paymentCalculator'
+import { filterPaymentHistory } from '../utils/paymentHistory'
 import { requiredMessage, validatePositiveMoney } from '../utils/validators'
 import { buildPaymentReceipt, openWhatsapp, paymentReceiptMessage } from '../utils/whatsapp'
 
@@ -70,6 +71,7 @@ export default function Pagos() {
   const [acreedora, setAcreedora] = useState(null)
   const [receipt, setReceipt] = useState(null)
   const [activeHistoryTab, setActiveHistoryTab] = useState('pendientes')
+  const [historyClientId, setHistoryClientId] = useState('')
   const [paymentModalOpen, setPaymentModalOpen] = useState(false)
   const [correctingPayment, setCorrectingPayment] = useState(null)
   const [voidingPayment, setVoidingPayment] = useState(null)
@@ -204,6 +206,7 @@ export default function Pagos() {
 
       return {
         ...pago,
+        cliente_id: loan?.cliente_id || '',
         cliente: client?.nombre || 'Sin cliente',
         closed: loan?.estado === 'CERRADO',
         cuota_numero: installment?.numero || 'N/D',
@@ -213,14 +216,14 @@ export default function Pagos() {
     })
   }, [clientes, cuotas, pagos, prestamos])
 
-  const appliedPaymentRows = useMemo(
-    () => paymentRows.filter((payment) => payment.estado === 'APLICADO'),
-    [paymentRows],
+  const historyClients = useMemo(
+    () => [...clientes].sort((a, b) => (a.nombre || '').localeCompare(b.nombre || '', 'es-HN')),
+    [clientes],
   )
 
-  const reversedPaymentRows = useMemo(
-    () => paymentRows.filter((payment) => payment.estado === 'ANULADO' || payment.estado === 'CORREGIDO'),
-    [paymentRows],
+  const history = useMemo(
+    () => filterPaymentHistory(pendingInstallments, paymentRows, historyClientId),
+    [pendingInstallments, paymentRows, historyClientId],
   )
 
   const correctionLimit = useMemo(() => {
@@ -320,6 +323,7 @@ export default function Pagos() {
     }))
     reset(defaultValues)
     setPaymentModalOpen(false)
+    if (historyClientId) setHistoryClientId(client.id)
     setActiveHistoryTab('pagadas')
     setSuccess(
       result.cuota_estado === 'PAGADA'
@@ -335,7 +339,7 @@ export default function Pagos() {
     setPaymentError('')
     setSuccess('')
     setReceipt(null)
-    reset({ ...defaultValues, fecha: inputDate() })
+    reset({ ...defaultValues, cliente_id: historyClientId, fecha: inputDate() })
     setPaymentModalOpen(true)
   }
 
@@ -495,6 +499,7 @@ export default function Pagos() {
       resultado: result,
     }))
     setSettlingLoan(null)
+    if (historyClientId) setHistoryClientId(settlingLoan.cliente_id)
     reset(defaultValues)
     setSuccess(
       `Liquidación anticipada registrada por ${money(result.monto_aplicado)}. ${result.cuotas_pagadas} ${result.cuotas_pagadas === 1 ? 'cuota quedó pagada' : 'cuotas quedaron pagadas'} y el préstamo quedó PAGADO.`,
@@ -625,7 +630,7 @@ export default function Pagos() {
           {success}
         </p>
       ) : null}
-      {receipt ? (
+      {receipt && (!historyClientId || receipt.cliente.id === historyClientId) ? (
         <div className="surface flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-semibold text-slate-950 dark:text-white">
@@ -641,11 +646,32 @@ export default function Pagos() {
       ) : null}
 
       <div>
-        <div className="mb-3">
-          <h2 className="text-base font-semibold text-slate-950 dark:text-white">Estado de pagos</h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Separa cuotas por cobrar, pagos aplicados y movimientos revertidos sin perder el historial.
-          </p>
+        <div className="mb-3 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-950 dark:text-white">Estado de pagos</h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Separa cuotas por cobrar, pagos aplicados y movimientos revertidos sin perder el historial.
+            </p>
+          </div>
+          <label className="block min-w-0 md:w-80 md:shrink-0">
+            <span className="field-label">Filtrar por cliente</span>
+            <select
+              className="field-input"
+              disabled={loading}
+              onChange={(event) => {
+                setHistoryClientId(event.target.value)
+                setSuccess('')
+              }}
+              value={historyClientId}
+            >
+              <option value="">Todos los clientes</option>
+              {historyClients.map((client) => (
+                <option key={client.id} value={client.id}>
+                  {client.nombre || 'Sin nombre'}{client.telefono ? ` · ${formatPhone(client.telefono)}` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         <div className="surface overflow-hidden">
@@ -657,7 +683,7 @@ export default function Pagos() {
               type="button"
             >
               Pendientes
-              <span>{pendingInstallments.length}</span>
+              <span>{history.pending.length}</span>
             </button>
             <button
               aria-pressed={activeHistoryTab === 'pagadas'}
@@ -666,7 +692,7 @@ export default function Pagos() {
               type="button"
             >
               Pagadas
-              <span>{appliedPaymentRows.length}</span>
+              <span>{history.applied.length}</span>
             </button>
             <button
               aria-pressed={activeHistoryTab === 'anuladas'}
@@ -675,7 +701,7 @@ export default function Pagos() {
               type="button"
             >
               Anuladas
-              <span>{reversedPaymentRows.length}</span>
+              <span>{history.reversed.length}</span>
             </button>
           </div>
 
@@ -685,11 +711,11 @@ export default function Pagos() {
               Cargando pagos
             </div>
           ) : activeHistoryTab === 'pendientes' ? (
-            <DataTable columns={pendingColumns} emptyText="No hay cuotas pendientes de pago." rows={pendingInstallments} />
+            <DataTable columns={pendingColumns} emptyText="No hay cuotas pendientes de pago." rows={history.pending} />
           ) : activeHistoryTab === 'pagadas' ? (
-            <DataTable columns={paymentColumns} emptyText="No hay pagos aplicados." rows={appliedPaymentRows} />
+            <DataTable columns={paymentColumns} emptyText="No hay pagos aplicados." rows={history.applied} />
           ) : (
-            <DataTable columns={paymentColumns} emptyText="No hay pagos anulados o corregidos." rows={reversedPaymentRows} />
+            <DataTable columns={paymentColumns} emptyText="No hay pagos anulados o corregidos." rows={history.reversed} />
           )}
         </div>
       </div>
